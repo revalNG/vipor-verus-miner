@@ -14,7 +14,7 @@ pub struct Config {
     pub pool: String,
 
     /// Your Verus wallet address (used as the mining username).
-    #[arg(short = 'u', long)]
+    #[arg(short = 'u', long, default_value = "")]
     pub wallet: String,
 
     /// Worker name (defaults to "rust").
@@ -43,6 +43,11 @@ pub struct Config {
     /// Mainly used by the Android app for custom Big/Little selection.
     #[arg(long, value_delimiter = ',')]
     pub pin_cpus: Option<Vec<usize>>,
+
+    /// Open an interactive terminal wizard (wallet, pool, worker, password,
+    /// algorithm, and thread count). Intended for CMD / PowerShell users.
+    #[arg(short = 'i', long)]
+    pub interactive: bool,
 
     /// Logging verbosity (trace, debug, info, warn, error).
     #[arg(short = 'v', long, default_value = "info")]
@@ -117,6 +122,13 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Config::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_interactive_flag() {
+        let cfg = Config::parse_from(["verus-miner", "--interactive"]);
+        assert!(cfg.interactive);
+        assert!(cfg.wallet.is_empty());
     }
 
     #[test]

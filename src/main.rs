@@ -14,7 +14,20 @@ use verus_miner::config::Config;
 
 #[tokio::main]
 async fn main() {
-    let config = Config::parse();
+    let mut config = Config::parse();
+
+    // `--interactive` or a no-argument start opens the terminal wizard.
+    // This makes it clear in CMD/PowerShell that the app runs in a terminal,
+    // while script/headless usage continues to work with explicit arguments.
+    if config.interactive || config.wallet.trim().is_empty() {
+        config = match verus_miner::interactive::wizard(config) {
+            Ok(config) => config,
+            Err(e) => {
+                eprintln!("Terminal wizard gagal: {e}");
+                std::process::exit(1);
+            }
+        };
+    }
 
     // Initialise logging with the requested verbosity.
     env_logger::Builder::from_default_env()

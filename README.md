@@ -97,6 +97,33 @@ Notes:
 - If `-a v22` is forced on a v9 job the miner logs a warning; the pool will
   reject those shares because mainnet v9 requires VerusHash 2.3.
 
+## Interactive CMD / terminal mode
+
+Run the CLI miner in a terminal to see a guided setup wizard:
+
+```powershell
+.\target\release\verus-miner.exe --interactive
+```
+
+Running `.\target\release\verus-miner.exe` without `--wallet` also opens the wizard.
+The wizard asks for:
+
+- Verus wallet address (`R...`)
+- Worker name
+- VIPoR pool/server or a manual pool URL
+- Pool password (default `c=VRSC`)
+- Algorithm (`auto`, `v22`, or `v23`)
+- Exact number of mining threads (1–logical CPU count)
+
+The terminal displays the selected configuration and asks for confirmation before
+mining starts. Use `Ctrl+C` to stop the process. Non-interactive/script usage
+continues to work with `--wallet`, `--worker`, `--pool`, `--threads`, and
+`--algo`, for example:
+
+```powershell
+.\target\release\verus-miner.exe --wallet RYourWalletAddress --worker PC --pool stratum+tcp://sg.vipor.net:5040 --password c=VRSC --threads 4
+```
+
 ## Windows desktop UI
 
 Build the native Windows UI:

@@ -9,6 +9,7 @@ pub mod config;
 pub mod desktop;
 pub mod haraka;
 pub mod hasher;
+pub mod interactive;
 pub mod miner;
 pub mod simd;
 pub mod stratum;
