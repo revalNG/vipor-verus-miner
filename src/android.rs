@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, Once};
 
 static LOG_INIT: Once = Once::new();
 static RUNNING: AtomicBool = AtomicBool::new(false);
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// Stats of the most recently started miner, polled by the Android UI.
 static ACTIVE_STATS: Mutex<Option<Arc<Stats>>> = Mutex::new(None);
 
@@ -123,6 +124,7 @@ pub extern "system" fn Java_com_verusminer_MinerNative_start<'local>(
         log::warn!("Miner is already running");
         return -2;
     }
+    STOP_REQUESTED.store(false, Ordering::SeqCst);
 
     let config = Config {
         pool,
@@ -169,8 +171,36 @@ pub extern "system" fn Java_com_verusminer_MinerNative_start<'local>(
             };
             let stats_for_miner = stats_for_thread.clone();
             let result = rt.block_on(async move {
-                let miner = crate::miner::Miner::with_stats(config, stats_for_miner);
-                miner.run().await
+                let stop_flag = Arc::new(AtomicBool::new(false));
+                let stop_flag_for_worker = stop_flag.clone();
+                let stop_poller = tokio::spawn(async move {
+                    loop {
+                        if STOP_REQUESTED.load(Ordering::SeqCst) {
+                            stop_flag_for_worker.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                });
+                let miner = crate::miner::Miner::with_stop_flag(config, stats_for_miner, stop_flag);
+                let run = miner.run();
+                tokio::select! {
+                    result = run => {
+                        stop_poller.abort();
+                        result
+                    },
+                    _ = async {
+                        loop {
+                            if STOP_REQUESTED.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        }
+                    } => {
+                        stop_poller.abort();
+                        Err("Stopped by user".to_string())
+                    }
+                }
             });
             match result {
                 Ok(()) => stats_for_thread.set_stopped(None),
@@ -249,6 +279,25 @@ pub extern "system" fn Java_com_verusminer_MinerNative_isRunning<'local>(
     } else {
         0
     }
+}
+
+/// `public static native boolean stop();`
+///
+/// Requests the running miner runtime to stop. The Tokio/Stratum loop and all
+/// mining worker threads observe this flag and shut down best-effort.
+#[no_mangle]
+pub extern "system" fn Java_com_verusminer_MinerNative_stop<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jni::sys::jboolean {
+    if !RUNNING.load(Ordering::SeqCst) {
+        return 0;
+    }
+    STOP_REQUESTED.store(true, Ordering::SeqCst);
+    if let Some(stats) = ACTIVE_STATS.lock().unwrap().clone() {
+        stats.set_stopped(Some("Stopped by user"));
+    }
+    1
 }
 
 /// `public static native String version();`

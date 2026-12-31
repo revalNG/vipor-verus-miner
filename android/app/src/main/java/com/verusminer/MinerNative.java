@@ -29,6 +29,9 @@ public final class MinerNative {
     /** True while the native miner thread is running. */
     public static native boolean isRunning();
 
+    /** Request the native miner runtime and all worker threads to stop. */
+    public static native boolean stop();
+
     /**
      * Live miner status as a JSON string: running, phase, connected,
      * authorized, mining, hashrate (H/s), hashrateAvg, hashes, accepted,

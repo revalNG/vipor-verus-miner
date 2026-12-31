@@ -16,7 +16,13 @@ crate-type = ["rlib", "cdylib"]
 name = "verus-miner"
 path = "src/main.rs"
 
+[[bin]]
+name = "verus-miner-ui"
+path = "src/ui_main.rs"
+required-features = ["desktop"]
+
 [features]
+desktop = []
 # Reserved for an optional GPU worker backend (not built by default).
 gpu = []
 
@@ -32,6 +38,10 @@ log = "0.4"
 env_logger = "0.11"
 # Random / nonce generation
 rand = "0.8"
+
+# Windows desktop UI (egui/eframe). Reuses the same Rust mining engine.
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 
 # Android JNI wrapper and logcat logger (only built for Android targets).
 [target.'cfg(target_os = "android")'.dependencies]

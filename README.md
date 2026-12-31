@@ -97,6 +97,25 @@ Notes:
 - If `-a v22` is forced on a v9 job the miner logs a warning; the pool will
   reject those shares because mainnet v9 requires VerusHash 2.3.
 
+## Windows desktop UI
+
+Build the native Windows UI:
+
+```powershell
+cargo build --release --bin verus-miner-ui
+.\target\release\verus-miner-ui.exe
+```
+
+The UI uses the same Rust `Miner`, `Stats`, `StratumClient`, and VerusHash engine
+as the CLI and Android app. It provides a wallet/worker/server form, pool preset
+selection, algorithm selection, an **Otomatis (semua logical CPU)** thread mode,
+and a 1–N thread slider for a fixed thread count. Mining status is polled directly
+from the shared `Stats` snapshot and includes hashrate, accepted/rejected/found
+shares, phase, job ID, and active thread count.
+
+The desktop binary is separate from `verus-miner.exe`, so the CLI remains
+available for scripts and headless Windows rigs.
+
 ## How the Verus protocol works here
 
 `mining.notify` (VIPoR, 10 fields):

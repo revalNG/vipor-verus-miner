@@ -449,7 +449,13 @@ public class MainActivity extends Activity {
         setupCard.addView(advancedPanel);
 
         startButton = makeButton("Mulai Mining", COLOR_PRIMARY);
-        startButton.setOnClickListener(v -> startMining());
+        startButton.setOnClickListener(v -> {
+            if (MinerNative.isRunning()) {
+                stopMining();
+            } else {
+                startMining();
+            }
+        });
         setupCard.addView(startButton);
 
         TextView setupHint = new TextView(this);
@@ -1488,15 +1494,37 @@ public class MainActivity extends Activity {
             headerStatusText.setTextColor(phaseColor(phase));
 
             if (running) {
-                startButton.setEnabled(false);
-                startButton.setText("Mining Berjalan");
+                startButton.setEnabled(true);
+                startButton.setText("Berhenti Mining");
+                startButton.setTextColor(0xFFFFFFFF);
+                setButtonColor(startButton, COLOR_RED);
             } else {
                 startButton.setEnabled(true);
                 startButton.setText("Mulai Mining");
+                startButton.setTextColor(0xFFFFFFFF);
+                setButtonColor(startButton, COLOR_PRIMARY);
             }
         } catch (Throwable t) {
             headerStatusText.setText("Gagal membaca status native");
             headerStatusText.setTextColor(COLOR_RED);
+        }
+    }
+
+    private void stopMining() {
+        try {
+            boolean requested = MinerNative.stop();
+            if (requested) {
+                Toast.makeText(this, "Menghentikan mining...", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Throwable t) {
+            Toast.makeText(this, "Gagal menghentikan mining: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        } finally {
+            releaseWakeLock();
+            startButton.setEnabled(true);
+            startButton.setText("Mulai Mining");
+            startButton.setTextColor(0xFFFFFFFF);
+            setButtonColor(startButton, COLOR_PRIMARY);
+            uiHandler.postDelayed(this::pollLocalStatus, 250L);
         }
     }
 
@@ -1619,6 +1647,12 @@ public class MainActivity extends Activity {
             return VIPOR_SERVER_URLS[pos];
         }
         return customPoolField.getText().toString().trim();
+    }
+
+    private void releaseWakeLock() {
+        if (wakeLock != null && wakeLock.isHeld()) {
+            wakeLock.release();
+        }
     }
 
     private void acquireWakeLock() {
@@ -2137,6 +2171,11 @@ public class MainActivity extends Activity {
     private LinearLayout.LayoutParams inputParams() {
         return new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    private void setButtonColor(Button button, int color) {
+        button.setBackgroundTintList(ColorStateList.valueOf(color));
+        button.setBackgroundColor(color);
     }
 
     private Button makeButton(String text, int background) {

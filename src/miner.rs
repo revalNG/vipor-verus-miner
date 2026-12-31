@@ -31,7 +31,7 @@ use crate::stratum::{
 };
 
 use serde_json::json;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -294,6 +294,7 @@ struct WorkerContext {
     notify: Arc<Condvar>,
     submit_tx: mpsc::Sender<SubmitRequest>,
     stats: Arc<Stats>,
+    stop_requested: Arc<AtomicBool>,
     worker_login: String,
     algo: VerusAlgo,
 }
@@ -305,6 +306,7 @@ pub struct Miner {
     epoch: Arc<AtomicU64>,
     notify: Arc<Condvar>,
     stats: Arc<Stats>,
+    stop_requested: Arc<AtomicBool>,
 }
 
 impl Miner {
@@ -321,12 +323,32 @@ impl Miner {
             epoch: Arc::new(AtomicU64::new(0)),
             notify: Arc::new(Condvar::new()),
             stats,
+            stop_requested: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Build a miner with a caller-owned stop flag (used by embedders such as
+    /// Android JNI that need to stop the same instance asynchronously).
+    pub fn with_stop_flag(config: Config, stats: Arc<Stats>, stop_requested: Arc<AtomicBool>) -> Self {
+        Self {
+            config,
+            active: Arc::new(Mutex::new(None)),
+            epoch: Arc::new(AtomicU64::new(0)),
+            notify: Arc::new(Condvar::new()),
+            stats,
+            stop_requested,
         }
     }
 
     /// Shared runtime statistics for this miner.
     pub fn stats(&self) -> Arc<Stats> {
         self.stats.clone()
+    }
+
+    /// Request all workers in this miner instance to stop hashing.
+    pub fn stop(&self) {
+        self.stop_requested.store(true, Ordering::SeqCst);
+        clear_job(&self.active, &self.epoch, &self.notify);
     }
 
     /// Run the miner until the process is interrupted. The Stratum client
@@ -457,6 +479,7 @@ impl Miner {
             notify: self.notify.clone(),
             submit_tx,
             stats: self.stats.clone(),
+            stop_requested: self.stop_requested.clone(),
             worker_login: self.config.worker_login(),
             algo: self.config.verus_algo(),
         };
@@ -733,6 +756,10 @@ fn worker_loop(id: usize, ctx: WorkerContext) {
     let mut local_hashes: u64 = 0;
 
     loop {
+        if ctx.stop_requested.load(Ordering::SeqCst) {
+            break;
+        }
+
         // Fast path: has the job epoch changed?
         let latest = ctx.epoch.load(Ordering::Acquire);
         if latest != local_epoch {

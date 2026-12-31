@@ -5,6 +5,8 @@ pub mod android;
 pub mod blake2b;
 pub mod clhash;
 pub mod config;
+#[cfg(windows)]
+pub mod desktop;
 pub mod haraka;
 pub mod hasher;
 pub mod miner;
