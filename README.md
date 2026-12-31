@@ -186,18 +186,37 @@ A static mockup of both tabs is in `docs/ui-preview.png` (source:
    Poland, France, US East, US West, US Chicago, Canada, or "Lainnya" for a
    custom `stratum+tcp://host:port`). Singapore is the default and the closest
    to Indonesia.
-3. Optionally expand **Pengaturan lanjutan** to change the pool password
-   (default `c=VRSC`), thread count (`0` = all CPU cores), or algorithm
-   (`auto` / `v22` / `v23`).
-4. Tap **Mulai Mining**. The app acquires a partial wake lock and starts the
+3. Choose **Jumlah Thread Mining** directly on the main form: "Otomatis — semua
+   core (N thread)" or a fixed count from 1 to N cores. Saved automatically.
+4. Check the **CPU panel** under the thread picker. The app reads
+   `/sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq` and groups cores by
+   max frequency, showing e.g. `CPU 8 core • 4 Big + 4 Little` with a badge per
+   cluster (`BIG` amber, `MID` blue, `LITTLE` purple), its core count, max
+   clock, and core range (e.g. `4 core • maks 2.40 GHz • core 4-7`). Devices
+   with 3 clusters show Big / Mid / Little; if sysfs is unreadable it falls back
+   to the core count only.
+5. Optionally expand **Pengaturan lanjutan** to change the pool password
+   (default `c=VRSC`) or algorithm (`auto` / `v22` / `v23`).
+6. Tap **Mulai Mining**. The app acquires a partial wake lock and starts the
    Rust miner in a background thread.
+
+**Thread scheduling / Big-Little behavior (Android):** on startup each mining
+worker is pinned with `sched_setaffinity` to an online CPU, ordered fastest
+(highest `cpuinfo_max_freq`) first and respecting the process cpuset. Choosing a
+thread count up to the number of **Big** cores keeps all hashing on the Big
+cluster (labelled "(core Big)" in the picker); choosing more spills onto the
+remaining cores (Big + Little), and "Otomatis" uses all cores. Pinning is
+best-effort: if the device rejects the affinity call, the worker keeps running
+unpinned. The local dashboard also shows `Thread mining` (e.g.
+`4 dari 8 core (core Big)`) and the hashrate sub-line `4 dari 8 thread`.
 
 The live local dashboard below the form refreshes every second and shows:
 current hashrate (smoothed, in H/s / kH/s / MH/s), lifetime average, phase
 (`Menghubungkan` → `Terhubung` → `Terautentikasi` → `Mining`, or
 `Terputus, mencoba ulang` with automatic reconnect), last error / rejection
-reason, accepted / rejected / found shares, total hashes, uptime, current job
-and solution version, target, algorithm, and the active server / worker.
+reason, accepted / rejected / found shares, active thread count, total hashes,
+uptime, current job and solution version, target, algorithm, and the active
+server / worker.
 
 **Tab "Status VIPoR"**
 

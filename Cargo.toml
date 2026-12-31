@@ -37,6 +37,8 @@ rand = "0.8"
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 android_logger = "0.14"
+# sched_setaffinity / sched_getaffinity for pinning workers to Big cores first.
+libc = "0.2"
 
 [profile.release]
 opt-level = 3

@@ -611,6 +611,7 @@ dependencies = [
  "clap",
  "env_logger",
  "jni",
+ "libc",
  "log",
  "rand",
  "serde_json",

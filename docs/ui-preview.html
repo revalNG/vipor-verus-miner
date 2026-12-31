@@ -56,6 +56,14 @@
   .input .hint { color: #64748B; }
   .spinner { display: flex; align-items: center; justify-content: space-between; }
   .arrow { color: #3B82F6; font-size: 12px; }
+  .cpu-box { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #1B2740; border: 1px solid #26344F; }
+  .cpu-summary { font-size: 12px; font-weight: 700; color: #F1F5F9; }
+  .cpu-row { display: flex; align-items: center; gap: 8px; padding-top: 5px; }
+  .badge { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: #121B2E; border: 1px solid; }
+  .badge.big { color: #FBBF24; border-color: #FBBF24; }
+  .badge.little { color: #A78BFA; border-color: #A78BFA; }
+  .cpu-detail { font-size: 11px; color: #94A3B8; }
+  .cpu-hint { font-size: 10px; color: #94A3B8; line-height: 1.4; padding-top: 6px; }
   .adv { font-size: 13px; color: #60A5FA; padding: 10px 0 8px; }
   .btn {
     margin-top: 10px; text-align: center; font-size: 15px; font-weight: 700;
@@ -116,22 +124,33 @@
           <div class="flabel">Server Mining (VIPoR, koneksi TCP biasa)</div>
           <div class="input spinner"><span>VIPoR Singapura (Asia Tenggara)</span><span class="arrow">▼</span></div>
 
+          <div class="flabel">Jumlah Thread Mining</div>
+          <div class="input spinner"><span>4 thread (core Big)</span><span class="arrow">▼</span></div>
+
+          <div class="cpu-box">
+            <div class="cpu-summary">CPU 8 core • 4 Big + 4 Little</div>
+            <div class="cpu-row"><span class="badge big">BIG</span><span class="cpu-detail">4 core • maks 2.40 GHz • core 4-7</span></div>
+            <div class="cpu-row"><span class="badge little">LITTLE</span><span class="cpu-detail">4 core • maks 1.80 GHz • core 0-3</span></div>
+            <div class="cpu-hint">Thread mining diprioritaskan ke core Big (tercepat) lebih dulu. Pilih jumlah thread ≤ core Big agar mining berjalan hanya di core Big.</div>
+          </div>
+
           <div class="adv">Pengaturan lanjutan (opsional) ▾</div>
 
           <div class="btn green">Mulai Mining</div>
 
-          <div class="small-hint">Cukup isi wallet dan nama worker. Password default c=VRSC dan jumlah thread otomatis. Server VIPoR Singapura biasanya paling cepat untuk Indonesia.</div>
+          <div class="small-hint">Cukup isi wallet dan nama worker. Jumlah thread bisa diatur di atas (Otomatis = semua core); core Big/Little terdeteksi otomatis. Password default c=VRSC dan server VIPoR Singapura biasanya paling cepat untuk Indonesia.</div>
         </div>
 
         <div class="card">
           <h2>Kecepatan &amp; Status Mining (Lokal)</h2>
           <div class="hashrate">4.31 MH/s</div>
-          <div class="hashrate-sub">Rata-rata 4.27 MH/s • 4 thread</div>
+          <div class="hashrate-sub">Rata-rata 4.27 MH/s • 4 dari 8 thread</div>
           <div class="phase">Mining • RYourWalletAddress.PC</div>
 
           <div class="row"><div class="k">Share diterima (Accepted)</div><div class="v">3</div></div>
           <div class="row"><div class="k">Share ditolak (Rejected)</div><div class="v">0</div></div>
           <div class="row"><div class="k">Share ditemukan (Found)</div><div class="v">3</div></div>
+          <div class="row"><div class="k">Thread mining</div><div class="v">4 dari 8 core (core Big)</div></div>
           <div class="row"><div class="k">Uptime</div><div class="v">00:02:15</div></div>
           <div class="row"><div class="k">Total hash dihitung</div><div class="v">586549248</div></div>
           <div class="row"><div class="k">Job aktif</div><div class="v">00026a2b (solution v9)</div></div>

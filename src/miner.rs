@@ -463,9 +463,104 @@ impl Miner {
 
         std::thread::Builder::new()
             .name(format!("mine-{id:02}"))
-            .spawn(move || worker_loop(id, ctx))
+            .spawn(move || {
+                pin_worker_thread(id);
+                worker_loop(id, ctx);
+            })
             .expect("failed to spawn mining thread");
     }
+}
+
+/// Pin mining worker `id` to a CPU core on Android, fastest cores (Big) first,
+/// so a thread count below the number of Big cores keeps all hashing on the
+/// performance cluster. Best-effort: unsupported devices stay unpinned.
+#[cfg(not(target_os = "android"))]
+fn pin_worker_thread(_id: usize) {}
+
+#[cfg(target_os = "android")]
+fn pin_worker_thread(id: usize) {
+    let cpus = ordered_big_first_cpus();
+    if cpus.is_empty() {
+        return;
+    }
+    let cpu = cpus[id % cpus.len()];
+    if cpu as usize >= libc::CPU_SETSIZE as usize {
+        return;
+    }
+    let ok = unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_ZERO(&mut set);
+        libc::CPU_SET(cpu as usize, &mut set);
+        libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) == 0
+    };
+    if ok {
+        log::info!("Worker {:02} pinned to CPU {}", id, cpu);
+    } else {
+        log::debug!(
+            "Could not pin worker {:02} to CPU {}: {}",
+            id,
+            cpu,
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+/// Online CPUs allowed for this process, ordered by descending max frequency
+/// (Big cores first). Falls back to CPU id order when cpufreq is unavailable.
+#[cfg(target_os = "android")]
+fn ordered_big_first_cpus() -> Vec<u32> {
+    // Respect the process affinity mask (cpuset) when available.
+    let allowed = unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        if libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) == 0 {
+            Some(set)
+        } else {
+            None
+        }
+    };
+
+    let mut cpus: Vec<(u32, u64)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/sys/devices/system/cpu") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(num) = name.strip_prefix("cpu") else {
+                continue;
+            };
+            if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(id) = num.parse::<u32>() else {
+                continue;
+            };
+            let base = entry.path();
+            if std::fs::read_to_string(base.join("online"))
+                .map(|s| s.trim() == "0")
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            if let Some(mask) = allowed.as_ref() {
+                if id as usize >= libc::CPU_SETSIZE as usize
+                    || unsafe { !libc::CPU_ISSET(id as usize, mask) }
+                {
+                    continue;
+                }
+            }
+            let freq = std::fs::read_to_string(base.join("cpufreq/cpuinfo_max_freq"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .or_else(|| {
+                    std::fs::read_to_string(base.join("cpufreq/scaling_max_freq"))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                })
+                .unwrap_or(0);
+            cpus.push((id, freq));
+        }
+    }
+    cpus.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    cpus.into_iter().map(|(id, _)| id).collect()
 }
 
 /// Prepare and publish a job, waking all workers.
