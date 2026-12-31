@@ -7,6 +7,15 @@ Windows, Linux, macOS, and Android 5.0 (API 21) and newer.
 Live-tested against **VIPoR** (`sg.vipor.net:5040`) with accepted shares on
 mainnet solution v9 (VerusHash 2.3).
 
+## Android app preview
+
+<a href="docs/ui-preview.png"><img src="docs/ui-preview.png" alt="Vipor Verus Miner Android UI: Miner tab and VIPoR status tab" width="100%"></a>
+
+*Left: **Miner** tab — wallet + worker + VIPoR server preset and live local
+hashrate/status. Right: **Status VIPoR** tab — balances, payouts, worker
+hashrates, and pool/network statistics. Static mockup of the programmatic UI
+defined in `MainActivity.java`; source in `docs/ui-preview.html`.*
+
 ## Features
 
 - Real VerusHash 2.2 (`SOLUTION_VERUSHHASH_V2_2 = 4`) and 2.3
