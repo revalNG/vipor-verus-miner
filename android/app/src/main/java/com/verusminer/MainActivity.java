@@ -35,8 +35,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -95,6 +97,7 @@ public class MainActivity extends Activity {
             "stratum+tcp://ca.vipor.net:5040",
     };
     private static final String CUSTOM_SERVER_LABEL = "Lainnya (input manual)";
+    private static final String CUSTOM_THREAD_LABEL = "Kustom — atur Big/Little per core";
 
     private SharedPreferences prefs;
     private Handler uiHandler;
@@ -120,14 +123,21 @@ public class MainActivity extends Activity {
     private EditText passwordField;
     private EditText algoField;
     private Spinner threadsSpinner;
+    private LinearLayout customThreadsBox;
+    private TextView customThreadsTotalText;
     private TextView cpuSummaryText;
     private LinearLayout cpuClustersBox;
+    private TextView cpuSourceText;
+    private String topologySourceLabel = "";
     private Button startButton;
 
     // Detected CPU topology (big.LITTLE clusters) for the thread picker.
     private final List<CpuCluster> cpuClusters = new ArrayList<>();
     private int cpuCoreCount = 1;
     private int bigCoreCount = 1;
+    // Cluster breakdown shown in the dashboard while a custom selection runs,
+    // e.g. "1 Big + 4 Little" (empty when the selection is not custom).
+    private String activeThreadSummary = "";
 
     // Miner tab: local live status.
     private TextView localHashrateText;
@@ -376,6 +386,10 @@ public class MainActivity extends Activity {
         setupCard.addView(threadsSpinner, inputParams());
         setupThreadSpinner();
 
+        customThreadsBox = buildCustomThreadsBox();
+        customThreadsBox.setVisibility(View.GONE);
+        setupCard.addView(customThreadsBox);
+
         LinearLayout cpuBox = new LinearLayout(this);
         cpuBox.setOrientation(LinearLayout.VERTICAL);
         cpuBox.setPadding(dp(10), dp(8), dp(10), dp(8));
@@ -395,9 +409,15 @@ public class MainActivity extends Activity {
         cpuClustersBox.setOrientation(LinearLayout.VERTICAL);
         cpuBox.addView(cpuClustersBox);
 
+        cpuSourceText = new TextView(this);
+        cpuSourceText.setTextColor(COLOR_HINT);
+        cpuSourceText.setTextSize(10);
+        cpuSourceText.setPadding(0, dp(5), 0, 0);
+        cpuBox.addView(cpuSourceText);
+
         TextView cpuHint = new TextView(this);
-        cpuHint.setText("Thread mining diprioritaskan ke core Big (tercepat) lebih dulu. "
-                + "Pilih jumlah thread ≤ core Big agar mining berjalan hanya di core Big.");
+        cpuHint.setText("Big/Mid/Little dibaca dari info kernel HP (cpufreq policy / topologi / kapasitas), "
+                + "bukan perkiraan. Mode angka memprioritaskan core Big; pilih \"Kustom\" untuk mengatur sendiri.");
         cpuHint.setTextColor(COLOR_MUTED);
         cpuHint.setTextSize(10);
         cpuHint.setPadding(0, dp(6), 0, 0);
@@ -433,9 +453,9 @@ public class MainActivity extends Activity {
         setupCard.addView(startButton);
 
         TextView setupHint = new TextView(this);
-        setupHint.setText("Cukup isi wallet dan nama worker. Jumlah thread bisa diatur di atas (Otomatis = semua core); "
-                + "core Big/Little terdeteksi otomatis. Password default c=VRSC dan server VIPoR Singapura "
-                + "biasanya paling cepat untuk Indonesia.");
+        setupHint.setText("Cukup isi wallet dan nama worker. Jumlah thread bisa diatur di atas (Otomatis, angka tetap, "
+                + "atau Kustom per core Big/Little). Password default c=VRSC dan server VIPoR Singapura biasanya "
+                + "paling cepat untuk Indonesia.");
         setupHint.setTextColor(COLOR_MUTED);
         setupHint.setTextSize(11);
         setupHint.setPadding(0, dp(8), 0, 0);
@@ -639,24 +659,239 @@ public class MainActivity extends Activity {
         List<String> labels = new ArrayList<>();
         labels.add("Otomatis — semua core (" + cpuCoreCount + " thread)");
         boolean hasBigLittle = cpuClusters.size() >= 2;
+        String mixedSuffix = "";
+        if (hasBigLittle) {
+            StringBuilder sb = new StringBuilder("Big + ");
+            for (int c = 1; c < cpuClusters.size(); c++) {
+                if (c > 1) {
+                    sb.append(" + ");
+                }
+                sb.append(prettyClusterName(cpuClusters.get(c).label));
+            }
+            mixedSuffix = " (" + sb + ")";
+        }
         for (int i = 1; i <= cpuCoreCount; i++) {
             String suffix = "";
             if (i == cpuCoreCount) {
                 suffix = " (semua core)";
             } else if (hasBigLittle && i <= bigCoreCount) {
                 suffix = " (core Big)";
+            } else if (hasBigLittle) {
+                suffix = mixedSuffix;
             }
             labels.add(i + " thread" + suffix);
         }
+        labels.add(CUSTOM_THREAD_LABEL);
         threadsSpinner.setAdapter(makeSpinnerAdapter(labels));
         threadsSpinner.setPopupBackgroundDrawable(new ColorDrawable(COLOR_CARD_ALT));
         threadsSpinner.setBackgroundTintList(ColorStateList.valueOf(COLOR_ACCENT));
+        threadsSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                updateCustomThreadsVisibility();
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+                // Keep current visibility.
+            }
+        });
     }
 
+    /** Custom Big/Little thread panel, shown only when "Kustom" is selected. */
+    private LinearLayout buildCustomThreadsBox() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(10), dp(8), dp(10), dp(8));
+        box.setBackground(makeRoundRect(COLOR_CARD_ALT, COLOR_STROKE, 10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(8), 0, 0);
+        box.setLayoutParams(lp);
+
+        TextView title = new TextView(this);
+        title.setText("Pilih jumlah thread per cluster");
+        title.setTextColor(COLOR_TEXT);
+        title.setTextSize(12);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        box.addView(title);
+
+        for (CpuCluster c : cpuClusters) {
+            c.selected = c.coreIds.size();
+            box.addView(buildClusterSelectorRow(c));
+        }
+
+        customThreadsTotalText = new TextView(this);
+        customThreadsTotalText.setTextSize(12);
+        customThreadsTotalText.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        customThreadsTotalText.setPadding(0, dp(8), 0, 0);
+        box.addView(customThreadsTotalText);
+        updateCustomThreadsTotal();
+        return box;
+    }
+
+    private View buildClusterSelectorRow(final CpuCluster c) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(6), 0, 0);
+
+        TextView badge = new TextView(this);
+        badge.setText(c.label);
+        badge.setTextColor(c.color);
+        badge.setTextSize(10);
+        badge.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        badge.setGravity(Gravity.CENTER);
+        badge.setPadding(dp(7), dp(2), dp(7), dp(2));
+        badge.setBackground(makeRoundRect(COLOR_CARD, c.color, 6));
+        row.addView(badge);
+
+        TextView name = new TextView(this);
+        name.setText(prettyClusterName(c.label) + " • " + c.coreIds.size() + " core");
+        name.setTextColor(COLOR_TEXT);
+        name.setTextSize(12);
+        LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        nameLp.setMargins(dp(8), 0, 0, 0);
+        row.addView(name, nameLp);
+
+        final TextView countView = new TextView(this);
+        countView.setText(String.valueOf(c.selected));
+        countView.setTextColor(COLOR_TEXT);
+        countView.setTextSize(14);
+        countView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        countView.setGravity(Gravity.CENTER);
+        countView.setLayoutParams(new LinearLayout.LayoutParams(dp(30), dp(36)));
+        c.countView = countView;
+
+        final CpuCluster cluster = c;
+        TextView minus = makeStepButton("−");
+        minus.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (cluster.selected > 0) {
+                    cluster.selected--;
+                    countView.setText(String.valueOf(cluster.selected));
+                }
+                updateCustomThreadsTotal();
+            }
+        });
+        TextView plus = makeStepButton("+");
+        plus.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (cluster.selected < cluster.coreIds.size()) {
+                    cluster.selected++;
+                    countView.setText(String.valueOf(cluster.selected));
+                }
+                updateCustomThreadsTotal();
+            }
+        });
+        row.addView(minus);
+        row.addView(countView);
+        row.addView(plus);
+        return row;
+    }
+
+    private TextView makeStepButton(String glyph) {
+        TextView b = new TextView(this);
+        b.setText(glyph);
+        b.setTextColor(COLOR_TEXT);
+        b.setTextSize(18);
+        b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(makeRoundRect(COLOR_CARD, COLOR_ACCENT, 8));
+        b.setClickable(true);
+        b.setFocusable(true);
+        b.setLayoutParams(new LinearLayout.LayoutParams(dp(38), dp(36)));
+        return b;
+    }
+
+    private boolean isCustomThreadMode() {
+        if (threadsSpinner == null) {
+            return false;
+        }
+        return threadsSpinner.getSelectedItemPosition() == cpuCoreCount + 1;
+    }
+
+    private void updateCustomThreadsVisibility() {
+        if (customThreadsBox != null) {
+            customThreadsBox.setVisibility(isCustomThreadMode() ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private int customThreadTotal() {
+        int total = 0;
+        for (CpuCluster c : cpuClusters) {
+            total += Math.max(0, Math.min(c.selected, c.coreIds.size()));
+        }
+        return total;
+    }
+
+    /** e.g. "1 Big + 4 Little" for the selected custom counts (zero skipped). */
+    private String customSelectionSummary() {
+        StringBuilder sb = new StringBuilder();
+        for (CpuCluster c : cpuClusters) {
+            if (c.selected <= 0) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append(" + ");
+            }
+            sb.append(c.selected).append(" ").append(prettyClusterName(c.label));
+        }
+        return sb.toString();
+    }
+
+    /** CPU ids for the custom selection: first `selected` cores of each cluster. */
+    private List<Integer> selectedCustomCpuIds() {
+        List<Integer> ids = new ArrayList<>();
+        for (CpuCluster c : cpuClusters) {
+            List<Integer> sorted = new ArrayList<>(c.coreIds);
+            Collections.sort(sorted);
+            int take = Math.max(0, Math.min(c.selected, sorted.size()));
+            ids.addAll(sorted.subList(0, take));
+        }
+        return ids;
+    }
+
+    private void updateCustomThreadsTotal() {
+        if (customThreadsTotalText == null) {
+            return;
+        }
+        int total = customThreadTotal();
+        if (total <= 0) {
+            customThreadsTotalText.setText("Total: 0 thread — pilih minimal 1 thread");
+            customThreadsTotalText.setTextColor(COLOR_RED);
+            return;
+        }
+        String summary = customSelectionSummary();
+        String text = "Total: " + total + " thread";
+        if (cpuClusters.size() >= 2 && !summary.isEmpty()) {
+            text += " (" + summary + ")";
+        }
+        customThreadsTotalText.setText(text);
+        customThreadsTotalText.setTextColor(COLOR_GREEN);
+    }
+
+    private static final int KEY_CLUSTER_ID = 0;
+    private static final int KEY_CAPACITY = 1;
+    private static final int KEY_FREQUENCY = 2;
+
     /**
-     * Detect CPU clusters from sysfs. Android exposes each core as
-     * /sys/devices/system/cpu/cpuN with a cpufreq/cpuinfo_max_freq (kHz) file;
-     * cores with the same max frequency form a cluster (Big / Mid / Little).
+     * Detect the real CPU clusters exposed by this device's kernel instead of
+     * guessing them from a frequency heuristic:
+     *
+     * 1. `/sys/devices/system/cpu/cpuN/topology/cluster_id` (kernel topology)
+     * 2. `cpufreq/related_cpus` / `affected_cpus` (exactly the CPUs sharing one
+     *    frequency policy = one hardware cluster)
+     * 3. `/sys/devices/system/cpu/cpuN/cpu_capacity` (scheduler capacity groups)
+     * 4. exact `cpuinfo_max_freq` equality (same clock domain)
+     * 5. only if none of the above is readable: a single "CPU" cluster with every
+     *    core — the app never invents a Big/Little split.
+     *
+     * Real clusters are ordered by max frequency (then capacity): fastest =
+     * BIG, slowest = LITTLE, anything in between = MID.
      */
     private void detectCpuTopology() {
         cpuClusters.clear();
@@ -682,12 +917,26 @@ public class MainActivity extends Activity {
                 if (freq <= 0) {
                     freq = parseLong(readSmallFile(new File(d, "cpufreq/scaling_max_freq")));
                 }
-                cores.add(new CoreEntry(id, freq));
+                int capacity = (int) parseLong(readSmallFile(new File(d, "cpu_capacity")));
+                String related = readSmallFile(new File(d, "cpufreq/related_cpus"));
+                if (related == null || related.isEmpty()) {
+                    related = readSmallFile(new File(d, "cpufreq/affected_cpus"));
+                }
+                String clusterId = readSmallFile(new File(d, "topology/cluster_id"));
+                cores.add(new CoreEntry(id, freq, capacity, related, clusterId));
             }
         }
 
         if (cores.isEmpty()) {
             cpuCoreCount = Math.max(1, Runtime.getRuntime().availableProcessors());
+            topologySourceLabel = "Runtime.availableProcessors()";
+            CpuCluster only = new CpuCluster(0);
+            only.label = "CPU";
+            only.color = COLOR_BLUE;
+            for (int i = 0; i < cpuCoreCount; i++) {
+                only.coreIds.add(i);
+            }
+            cpuClusters.add(only);
             bigCoreCount = cpuCoreCount;
             return;
         }
@@ -695,67 +944,250 @@ public class MainActivity extends Activity {
         Collections.sort(cores, new Comparator<CoreEntry>() {
             @Override
             public int compare(CoreEntry a, CoreEntry b) {
-                int c = Long.compare(b.freqKhz, a.freqKhz);
-                return c != 0 ? c : Integer.compare(a.id, b.id);
+                return Integer.compare(a.id, b.id);
             }
         });
         cpuCoreCount = cores.size();
 
-        boolean anyFreq = false;
-        for (CoreEntry c : cores) {
-            if (c.freqKhz > 0) {
-                anyFreq = true;
-                break;
+        List<CpuCluster> detected = clustersByKey(cores, KEY_CLUSTER_ID);
+        topologySourceLabel = "topologi kernel (cluster_id)";
+        if (singleClusterContradictsFreq(detected, cores)) {
+            detected = null;
+        }
+        if (detected == null) {
+            detected = clustersByRelatedCpus(cores);
+            topologySourceLabel = "cpufreq policy kernel (related_cpus)";
+            if (singleClusterContradictsFreq(detected, cores)) {
+                detected = null;
             }
         }
-        if (anyFreq) {
-            CpuCluster current = null;
+        if (detected == null) {
+            detected = clustersByKey(cores, KEY_CAPACITY);
+            topologySourceLabel = "cpu_capacity kernel";
+            if (singleClusterContradictsFreq(detected, cores)) {
+                detected = null;
+            }
+        }
+        if (detected == null) {
+            detected = clustersByKey(cores, KEY_FREQUENCY);
+            topologySourceLabel = "frekuensi maksimum kernel";
+        }
+        if (detected == null) {
+            // No trustworthy topology data: keep all cores in one "CPU" cluster.
+            // Never invent a Big/Little split from missing info.
+            topologySourceLabel = "topologi tidak terbaca (semua core)";
+            CpuCluster only = new CpuCluster(0);
             for (CoreEntry c : cores) {
-                boolean same;
-                if (current == null) {
-                    same = false;
-                } else if (c.freqKhz == 0 && current.freqKhz == 0) {
-                    same = true;
-                } else if (c.freqKhz > 0 && current.freqKhz > 0) {
-                    // Group frequencies within 5% (some SoCs report slightly
-                    // different max values for cores of the same cluster).
-                    same = Math.abs(current.freqKhz - c.freqKhz)
-                            <= Math.max(current.freqKhz / 20L, 1L);
-                } else {
-                    same = false;
-                }
-                if (!same) {
-                    current = new CpuCluster(c.freqKhz);
-                    cpuClusters.add(current);
-                }
-                current.coreIds.add(c.id);
+                only.coreIds.add(c.id);
             }
+            detected = new ArrayList<>();
+            detected.add(only);
         }
+
+        // Order real clusters: highest max frequency first, then capacity.
+        Collections.sort(detected, new Comparator<CpuCluster>() {
+            @Override
+            public int compare(CpuCluster a, CpuCluster b) {
+                int c = Long.compare(b.freqKhz, a.freqKhz);
+                if (c != 0) {
+                    return c;
+                }
+                c = Integer.compare(b.capacity, a.capacity);
+                if (c != 0) {
+                    return c;
+                }
+                int aMin = a.coreIds.isEmpty() ? Integer.MAX_VALUE : a.coreIds.get(0);
+                int bMin = b.coreIds.isEmpty() ? Integer.MAX_VALUE : b.coreIds.get(0);
+                return Integer.compare(aMin, bMin);
+            }
+        });
+        for (CpuCluster c : detected) {
+            Collections.sort(c.coreIds);
+        }
+        cpuClusters.addAll(detected);
 
         if (cpuClusters.size() == 1) {
             CpuCluster only = cpuClusters.get(0);
             only.label = "CPU";
             only.color = COLOR_BLUE;
             bigCoreCount = cpuCoreCount;
-        } else if (cpuClusters.size() >= 2) {
+        } else {
             int n = cpuClusters.size();
             for (int i = 0; i < n; i++) {
-                CpuCluster cluster = cpuClusters.get(i);
+                CpuCluster c = cpuClusters.get(i);
                 if (i == 0) {
-                    cluster.label = "BIG";
-                    cluster.color = COLOR_YELLOW;
+                    c.label = "BIG";
+                    c.color = COLOR_YELLOW;
                 } else if (i == n - 1) {
-                    cluster.label = "LITTLE";
-                    cluster.color = COLOR_PURPLE;
+                    c.label = "LITTLE";
+                    c.color = COLOR_PURPLE;
                 } else {
-                    cluster.label = "MID";
-                    cluster.color = COLOR_BLUE;
+                    c.label = "MID";
+                    c.color = COLOR_BLUE;
                 }
             }
             bigCoreCount = cpuClusters.get(0).coreIds.size();
-        } else {
-            bigCoreCount = cpuCoreCount;
         }
+    }
+
+    /**
+     * A single cluster is only believable when the cores also report the same
+     * max frequency. If a source claims "one cluster" while the kernel reports
+     * different max frequencies (e.g. a cluster_id file stuck at 0 on some
+     * vendor kernels), reject that source and try the next one.
+     */
+    private static boolean singleClusterContradictsFreq(
+            List<CpuCluster> detected, List<CoreEntry> cores) {
+        if (detected == null || detected.size() != 1) {
+            return false;
+        }
+        long first = 0;
+        for (CoreEntry c : cores) {
+            if (c.freqKhz <= 0) {
+                continue;
+            }
+            if (first == 0) {
+                first = c.freqKhz;
+            } else if (c.freqKhz != first) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Group cores by an integer key (topology cluster id, scheduler capacity
+     * or exact max frequency). Returns null unless every core has a valid key.
+     */
+    private static List<CpuCluster> clustersByKey(List<CoreEntry> cores, int keyType) {
+        Map<String, CpuCluster> groups = new LinkedHashMap<>();
+        for (CoreEntry c : cores) {
+            String key;
+            if (keyType == KEY_CLUSTER_ID) {
+                key = c.clusterId;
+            } else if (keyType == KEY_CAPACITY) {
+                key = c.capacity > 0 ? String.valueOf(c.capacity) : null;
+            } else {
+                key = c.freqKhz > 0 ? String.valueOf(c.freqKhz) : null;
+            }
+            if (key == null || key.trim().isEmpty()) {
+                return null;
+            }
+            key = key.trim();
+            CpuCluster cluster = groups.get(key);
+            if (cluster == null) {
+                cluster = new CpuCluster(0);
+                groups.put(key, cluster);
+            }
+            if (c.freqKhz > cluster.freqKhz) {
+                cluster.freqKhz = c.freqKhz;
+            }
+            if (c.capacity > cluster.capacity) {
+                cluster.capacity = c.capacity;
+            }
+            cluster.coreIds.add(c.id);
+        }
+        // More than 4 "clusters" means the file is per-core or misparsed, not
+        // a real big.LITTLE topology; fall through to the next source.
+        if (groups.size() > 4) {
+            return null;
+        }
+        return new ArrayList<>(groups.values());
+    }
+
+    /**
+     * Build clusters from cpufreq `related_cpus` / `affected_cpus`: the kernel
+     * lists exactly the CPUs that share one frequency policy (one cluster).
+     * The data is rejected (returns null) if any core lacks it or if the listed
+     * membership does not match the discovered cores.
+     */
+    private static List<CpuCluster> clustersByRelatedCpus(List<CoreEntry> cores) {
+        Map<Integer, CoreEntry> byId = new LinkedHashMap<>();
+        for (CoreEntry c : cores) {
+            byId.put(c.id, c);
+        }
+        Map<String, CpuCluster> groups = new LinkedHashMap<>();
+        for (CoreEntry c : cores) {
+            List<Integer> related = parseCpuList(c.relatedCpus, byId);
+            if (related.isEmpty()) {
+                return null;
+            }
+            StringBuilder keyBuilder = new StringBuilder();
+            for (int i = 0; i < related.size(); i++) {
+                if (i > 0) {
+                    keyBuilder.append(',');
+                }
+                keyBuilder.append(related.get(i));
+            }
+            String key = keyBuilder.toString();
+            CpuCluster cluster = groups.get(key);
+            if (cluster == null) {
+                cluster = new CpuCluster(0);
+                groups.put(key, cluster);
+            }
+            if (c.freqKhz > cluster.freqKhz) {
+                cluster.freqKhz = c.freqKhz;
+            }
+            if (c.capacity > cluster.capacity) {
+                cluster.capacity = c.capacity;
+            }
+            cluster.coreIds.add(c.id);
+        }
+        // Each policy group must contain exactly the CPUs its related list named.
+        for (Map.Entry<String, CpuCluster> e : groups.entrySet()) {
+            List<Integer> ids = e.getValue().coreIds;
+            Collections.sort(ids);
+            StringBuilder actual = new StringBuilder();
+            for (int i = 0; i < ids.size(); i++) {
+                if (i > 0) {
+                    actual.append(',');
+                }
+                actual.append(ids.get(i));
+            }
+            if (!e.getKey().contentEquals(actual)) {
+                return null;
+            }
+        }
+        if (groups.size() > 4) {
+            // Per-core policies rather than real hardware clusters.
+            return null;
+        }
+        return new ArrayList<>(groups.values());
+    }
+
+    /** Parse a kernel CPU list such as "0 1 2 3" or "0-3", keeping online cores. */
+    private static List<Integer> parseCpuList(String raw, Map<Integer, CoreEntry> online) {
+        List<Integer> out = new ArrayList<>();
+        if (raw == null) {
+            return out;
+        }
+        String[] parts = raw.trim().split("[\\s,]+");
+        for (String part : parts) {
+            if (part.isEmpty()) {
+                continue;
+            }
+            int dash = part.indexOf('-');
+            try {
+                if (dash > 0) {
+                    int from = Integer.parseInt(part.substring(0, dash));
+                    int to = Integer.parseInt(part.substring(dash + 1));
+                    for (int id = from; id <= to && id - from <= 4096; id++) {
+                        if (online.containsKey(id) && !out.contains(id)) {
+                            out.add(id);
+                        }
+                    }
+                } else {
+                    int id = Integer.parseInt(part);
+                    if (online.containsKey(id) && !out.contains(id)) {
+                        out.add(id);
+                    }
+                }
+            } catch (NumberFormatException ignored) {
+                // Skip malformed entries; callers fall back to another source.
+            }
+        }
+        Collections.sort(out);
+        return out;
     }
 
     private void renderCpuTopology() {
@@ -777,6 +1209,9 @@ public class MainActivity extends Activity {
             summary.append(" • maks ").append(formatFreq(cpuClusters.get(0).freqKhz));
         }
         cpuSummaryText.setText(summary.toString());
+        if (cpuSourceText != null) {
+            cpuSourceText.setText("Sumber cluster: " + topologySourceLabel);
+        }
 
         cpuClustersBox.removeAllViews();
         for (CpuCluster c : cpuClusters) {
@@ -915,10 +1350,20 @@ public class MainActivity extends Activity {
         if (savedThreads < 0) {
             savedThreads = 0;
         }
-        if (savedThreads > cpuCoreCount) {
-            savedThreads = cpuCoreCount;
+        if (savedThreads > cpuCoreCount + 1) {
+            savedThreads = cpuCoreCount + 1;
         }
         threadsSpinner.setSelection(savedThreads);
+
+        for (CpuCluster c : cpuClusters) {
+            int savedCount = prefs.getInt("cluster_" + c.label, c.coreIds.size());
+            c.selected = Math.max(0, Math.min(savedCount, c.coreIds.size()));
+            if (c.countView != null) {
+                c.countView.setText(String.valueOf(c.selected));
+            }
+        }
+        updateCustomThreadsTotal();
+        updateCustomThreadsVisibility();
 
         String savedPool = prefs.getString("pool", VIPOR_SERVER_URLS[0]);
         int idx = -1;
@@ -1008,7 +1453,9 @@ public class MainActivity extends Activity {
             statFound.setText(String.valueOf(o.optLong("found", 0)));
             if (threads > 0) {
                 String clusterNote = "";
-                if (cpuClusters.size() >= 2) {
+                if (!activeThreadSummary.isEmpty()) {
+                    clusterNote = " (" + activeThreadSummary + ")";
+                } else if (cpuClusters.size() >= 2) {
                     clusterNote = threads <= bigCoreCount ? " (core Big)" : " (Big + Little)";
                 }
                 statThreads.setText(threads + " dari " + cpuCoreCount + " core" + clusterNote);
@@ -1095,28 +1542,57 @@ public class MainActivity extends Activity {
             return;
         }
 
-        // Spinner position 0 = automatic (all cores), 1..N = exact thread count.
-        int threads = threadsSpinner.getSelectedItemPosition();
-        if (threads < 0) {
-            threads = 0;
-        }
-        if (threads > cpuCoreCount) {
-            threads = cpuCoreCount;
+        // Spinner: 0 = automatic (all cores), 1..N = exact thread count,
+        // N+1 = custom Big/Little selection.
+        int threadSelection = threadsSpinner.getSelectedItemPosition();
+        int threads;
+        String cpuList = "";
+        String customSummary = "";
+        if (threadSelection == cpuCoreCount + 1) {
+            List<Integer> cpuIds = selectedCustomCpuIds();
+            if (cpuIds.isEmpty()) {
+                Toast.makeText(this, "Pilih minimal 1 thread untuk mode Kustom", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            StringBuilder csv = new StringBuilder();
+            for (int i = 0; i < cpuIds.size(); i++) {
+                if (i > 0) {
+                    csv.append(',');
+                }
+                csv.append(cpuIds.get(i));
+            }
+            cpuList = csv.toString();
+            threads = cpuIds.size();
+            if (cpuClusters.size() >= 2) {
+                customSummary = customSelectionSummary();
+            }
+        } else {
+            threads = threadSelection;
+            if (threads < 0) {
+                threads = 0;
+            }
+            if (threads > cpuCoreCount) {
+                threads = cpuCoreCount;
+            }
         }
 
-        prefs.edit()
+        SharedPreferences.Editor editor = prefs.edit()
                 .putString("wallet", wallet)
                 .putString("worker", worker)
                 .putString("pool", pool)
                 .putString("password", password)
-                .putString("threads", String.valueOf(threads))
-                .putString("algo", algo)
-                .apply();
+                .putString("threads", String.valueOf(threadSelection))
+                .putString("algo", algo);
+        for (CpuCluster c : cpuClusters) {
+            editor.putInt("cluster_" + c.label, c.selected);
+        }
+        editor.apply();
 
         try {
-            int rc = MinerNative.start(pool, wallet, worker, password, threads, algo);
+            int rc = MinerNative.start(pool, wallet, worker, password, threads, algo, cpuList);
             switch (rc) {
                 case 0:
+                    activeThreadSummary = customSummary;
                     Toast.makeText(this, "Mining dimulai...", Toast.LENGTH_SHORT).show();
                     acquireWakeLock();
                     uiHandler.postDelayed(this::pollLocalStatus, 250L);
@@ -1465,18 +1941,27 @@ public class MainActivity extends Activity {
     private static final class CoreEntry {
         final int id;
         final long freqKhz;
+        final int capacity;
+        final String relatedCpus;
+        final String clusterId;
 
-        CoreEntry(int id, long freqKhz) {
+        CoreEntry(int id, long freqKhz, int capacity, String relatedCpus, String clusterId) {
             this.id = id;
             this.freqKhz = freqKhz;
+            this.capacity = capacity;
+            this.relatedCpus = relatedCpus;
+            this.clusterId = clusterId;
         }
     }
 
     private static final class CpuCluster {
-        final long freqKhz;
+        long freqKhz;
+        int capacity;
         final List<Integer> coreIds = new ArrayList<>();
         String label = "CPU";
         int color = COLOR_BLUE;
+        int selected = 0;
+        TextView countView;
 
         CpuCluster(long freqKhz) {
             this.freqKhz = freqKhz;

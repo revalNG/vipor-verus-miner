@@ -84,6 +84,7 @@ With `-a auto` (default), v9 jobs use VerusHash 2.3 and older jobs 2.2.
 | `-d, --difficulty` | `0.05` | Accepted for compatibility; target is set by the pool via `mining.set_target` |
 | `-a, --algo` | `auto` | `auto`, `v22`/`2.2`, or `v23`/`2.3` |
 | `-t, --threads` | all logical CPUs | Number of mining threads |
+| `--pin-cpus` | auto | Comma-separated CPU ids to pin workers to, e.g. `4,0,1,2,3` (worker `i` → `pin_cpus[i % len]`) |
 | `-v, --log-level` | `info` | `trace`, `debug`, `info`, `warn`, `error` |
 
 Notes:
@@ -186,29 +187,59 @@ A static mockup of both tabs is in `docs/ui-preview.png` (source:
    Poland, France, US East, US West, US Chicago, Canada, or "Lainnya" for a
    custom `stratum+tcp://host:port`). Singapore is the default and the closest
    to Indonesia.
-3. Choose **Jumlah Thread Mining** directly on the main form: "Otomatis — semua
-   core (N thread)" or a fixed count from 1 to N cores. Saved automatically.
-4. Check the **CPU panel** under the thread picker. The app reads
-   `/sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq` and groups cores by
-   max frequency, showing e.g. `CPU 8 core • 4 Big + 4 Little` with a badge per
-   cluster (`BIG` amber, `MID` blue, `LITTLE` purple), its core count, max
-   clock, and core range (e.g. `4 core • maks 2.40 GHz • core 4-7`). Devices
-   with 3 clusters show Big / Mid / Little; if sysfs is unreadable it falls back
-   to the core count only.
+3. Choose **Jumlah Thread Mining** directly on the main form. Saved
+   automatically:
+   - **Otomatis** — all cores.
+   - **N thread** — a fixed total (1..N). Numbers up to the Big-core count are
+     labelled `(core Big)`, larger ones `(Big + Little)`.
+   - **Kustom — atur Big/Little per core** — opens a panel with one `− count +`
+     stepper per detected cluster (e.g. `Big 4 core` → 1, `Little 4 core` → 4).
+     The panel shows `Total: 5 thread (1 Big + 4 Little)` and refuses to start
+     with 0 threads. The exact selected CPU ids are sent to the Rust miner as
+     `cpuList`, so only those cores are used (e.g. 1 Big + 4 Little on a
+     2 Big + 6 Little phone).
+4. Check the **CPU panel** under the thread picker. Cluster membership is read
+   from the phone kernel itself (never guessed from a frequency heuristic), in
+   this order:
+   1. `/sys/devices/system/cpu/cpuN/topology/cluster_id` — kernel topology.
+   2. `cpufreq/related_cpus` (or `affected_cpus`) — the exact set of CPUs
+      sharing one frequency policy, i.e. one hardware cluster.
+   3. `/sys/devices/system/cpu/cpuN/cpu_capacity` — scheduler capacity groups.
+   4. Exact `cpufreq/cpuinfo_max_freq` equality — same clock domain.
+   5. If none is readable: a single `CPU` cluster with every core (the app does
+      **not** invent a Big/Little split).
+
+   Real clusters are ordered by their kernel max frequency (then capacity):
+   fastest = `BIG` (amber), slowest = `LITTLE` (purple), anything between =
+   `MID` (blue). The panel shows the device's actual counts, e.g.
+   `CPU 8 core • 2 Big + 6 Little` or `CPU 8 core • 4 Big + 4 Little`, each with
+   core count, max clock, and core range (e.g. `4 core • maks 2.40 GHz • core
+   4-7`), plus a `Sumber cluster: ...` line naming the kernel source used. The
+   custom thread panel lists exactly these detected clusters.
 5. Optionally expand **Pengaturan lanjutan** to change the pool password
    (default `c=VRSC`) or algorithm (`auto` / `v22` / `v23`).
 6. Tap **Mulai Mining**. The app acquires a partial wake lock and starts the
    Rust miner in a background thread.
 
-**Thread scheduling / Big-Little behavior (Android):** on startup each mining
-worker is pinned with `sched_setaffinity` to an online CPU, ordered fastest
-(highest `cpuinfo_max_freq`) first and respecting the process cpuset. Choosing a
-thread count up to the number of **Big** cores keeps all hashing on the Big
-cluster (labelled "(core Big)" in the picker); choosing more spills onto the
-remaining cores (Big + Little), and "Otomatis" uses all cores. Pinning is
-best-effort: if the device rejects the affinity call, the worker keeps running
-unpinned. The local dashboard also shows `Thread mining` (e.g.
-`4 dari 8 core (core Big)`) and the hashrate sub-line `4 dari 8 thread`.
+**Thread scheduling / Big-Little behavior (Android):** each mining worker is
+pinned with `sched_setaffinity` to an online CPU allowed by the process cpuset.
+
+- **Fixed total / Otomatis:** cores are used fastest-first (highest
+  `cpuinfo_max_freq`), so a count up to the number of **Big** cores keeps all
+  hashing on the Big cluster; more spills onto the remaining cores, and
+  "Otomatis" uses all cores.
+- **Kustom:** the app picks the first `k` CPUs of each kernel-detected cluster
+  according to the steppers (e.g. Big=1 → core 4, Little=4 → cores 0-3) and
+  passes that exact list; worker `i` is pinned to `cpuList[i]`. The counts
+  available per row come from the device's real clusters (2 Big + 6 Little
+  shows `Big • 2 core` and `Little • 6 core`, so only 1 Big + 4 Little can be
+  selected there). While running, the dashboard shows the active split, e.g.
+  `5 dari 8 core (1 Big + 4 Little)`.
+
+Pinning is best-effort: if the device rejects the affinity call (or the cluster
+was misdetected), the worker keeps running unpinned. For fixed mode the
+dashboard shows `Thread mining` like `4 dari 8 core (core Big)`; the hashrate
+sub-line shows the active/total thread count (`5 dari 8 thread`).
 
 The live local dashboard below the form refreshes every second and shows:
 current hashrate (smoothed, in H/s / kH/s / MH/s), lifetime average, phase
@@ -245,9 +276,10 @@ adb logcat -s VerusMiner
 
 JNI entry points (`com.verusminer.MinerNative`):
 
-- `int start(pool, wallet, worker, password, threads, algo)` — returns `0` on
-  success, `-1` bad arguments, `-2` already running, `-3` runtime/thread spawn
-  failure.
+- `int start(pool, wallet, worker, password, threads, algo, cpuList)` — returns
+  `0` on success, `-1` bad arguments, `-2` already running, `-3` runtime/thread
+  spawn failure. `cpuList` is a comma-separated list of CPU ids for custom
+  Big/Little pinning (empty = automatic Big-first pinning).
 - `boolean isRunning()`
 - `String getStatus()` — JSON snapshot polled every second by the UI:
   `running`, `phase`, `connected`, `authorized`, `mining`, `hashrate` (H/s,

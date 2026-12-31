@@ -461,29 +461,66 @@ impl Miner {
             algo: self.config.verus_algo(),
         };
 
+        let pin_cpus = self.config.pin_cpus.clone();
         std::thread::Builder::new()
             .name(format!("mine-{id:02}"))
             .spawn(move || {
-                pin_worker_thread(id);
+                pin_worker_thread(id, pin_cpus.as_deref());
                 worker_loop(id, ctx);
             })
             .expect("failed to spawn mining thread");
     }
 }
 
-/// Pin mining worker `id` to a CPU core on Android, fastest cores (Big) first,
-/// so a thread count below the number of Big cores keeps all hashing on the
-/// performance cluster. Best-effort: unsupported devices stay unpinned.
+/// Choose the CPU for mining worker `id`: the explicit `--pin-cpus` list
+/// (custom Big/Little selection from the app) when present, otherwise the
+/// fallback order (biggest cores first).
+#[allow(dead_code)]
+fn select_pinned_cpu(
+    id: usize,
+    explicit: Option<&[usize]>,
+    default_order: &[u32],
+) -> Option<u32> {
+    if let Some(list) = explicit {
+        if !list.is_empty() {
+            return Some(list[id % list.len()] as u32);
+        }
+    }
+    if default_order.is_empty() {
+        None
+    } else {
+        Some(default_order[id % default_order.len()])
+    }
+}
+
+/// Pin mining worker `id` to a CPU core on Android. With an explicit CPU list
+/// (custom Big/Little thread pick) the worker gets exactly that core; otherwise
+/// cores are used fastest (Big) first, so a thread count below the number of
+/// Big cores keeps all hashing on the performance cluster. Best-effort:
+/// unsupported devices stay unpinned.
 #[cfg(not(target_os = "android"))]
-fn pin_worker_thread(_id: usize) {}
+fn pin_worker_thread(_id: usize, _pin_cpus: Option<&[usize]>) {}
 
 #[cfg(target_os = "android")]
-fn pin_worker_thread(id: usize) {
-    let cpus = ordered_big_first_cpus();
-    if cpus.is_empty() {
+fn pin_worker_thread(id: usize, pin_cpus: Option<&[usize]>) {
+    let allowed = online_allowed_cpus();
+    // Keep only CPUs the app asked for that are online and allowed for this
+    // process; if none survive, fall back to the default Big-first order.
+    let explicit: Vec<usize> = pin_cpus
+        .unwrap_or(&[])
+        .iter()
+        .copied()
+        .filter(|cpu| *cpu < libc::CPU_SETSIZE as usize && allowed.contains(&(*cpu as u32)))
+        .collect();
+    let explicit_ref = if explicit.is_empty() {
+        None
+    } else {
+        Some(explicit.as_slice())
+    };
+    let default_order = ordered_big_first_cpus();
+    let Some(cpu) = select_pinned_cpu(id, explicit_ref, &default_order) else {
         return;
-    }
-    let cpu = cpus[id % cpus.len()];
+    };
     if cpu as usize >= libc::CPU_SETSIZE as usize {
         return;
     }
@@ -494,7 +531,12 @@ fn pin_worker_thread(id: usize) {
         libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) == 0
     };
     if ok {
-        log::info!("Worker {:02} pinned to CPU {}", id, cpu);
+        log::info!(
+            "Worker {:02} pinned to CPU {} (explicit={})",
+            id,
+            cpu,
+            explicit_ref.is_some()
+        );
     } else {
         log::debug!(
             "Could not pin worker {:02} to CPU {}: {}",
@@ -505,11 +547,10 @@ fn pin_worker_thread(id: usize) {
     }
 }
 
-/// Online CPUs allowed for this process, ordered by descending max frequency
-/// (Big cores first). Falls back to CPU id order when cpufreq is unavailable.
+/// Online CPUs allowed for this process (respecting the cpuset / affinity
+/// mask when available), sorted by CPU id.
 #[cfg(target_os = "android")]
-fn ordered_big_first_cpus() -> Vec<u32> {
-    // Respect the process affinity mask (cpuset) when available.
+fn online_allowed_cpus() -> Vec<u32> {
     let allowed = unsafe {
         let mut set: libc::cpu_set_t = std::mem::zeroed();
         if libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) == 0 {
@@ -519,7 +560,7 @@ fn ordered_big_first_cpus() -> Vec<u32> {
         }
     };
 
-    let mut cpus: Vec<(u32, u64)> = Vec::new();
+    let mut ids = Vec::new();
     if let Ok(entries) = std::fs::read_dir("/sys/devices/system/cpu") {
         for entry in entries.flatten() {
             let name = entry.file_name();
@@ -547,6 +588,21 @@ fn ordered_big_first_cpus() -> Vec<u32> {
                     continue;
                 }
             }
+            ids.push(id);
+        }
+    }
+    ids.sort_unstable();
+    ids
+}
+
+/// Online, allowed CPUs ordered by descending max frequency (Big cores first).
+/// Falls back to CPU id order when cpufreq is unavailable.
+#[cfg(target_os = "android")]
+fn ordered_big_first_cpus() -> Vec<u32> {
+    let mut cpus: Vec<(u32, u64)> = online_allowed_cpus()
+        .into_iter()
+        .map(|id| {
+            let base = std::path::PathBuf::from(format!("/sys/devices/system/cpu/cpu{id}"));
             let freq = std::fs::read_to_string(base.join("cpufreq/cpuinfo_max_freq"))
                 .ok()
                 .and_then(|s| s.trim().parse::<u64>().ok())
@@ -556,9 +612,9 @@ fn ordered_big_first_cpus() -> Vec<u32> {
                         .and_then(|s| s.trim().parse::<u64>().ok())
                 })
                 .unwrap_or(0);
-            cpus.push((id, freq));
-        }
-    }
+            (id, freq)
+        })
+        .collect();
     cpus.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     cpus.into_iter().map(|(id, _)| id).collect()
 }
@@ -813,6 +869,18 @@ mod tests {
             solution_version: 9,
             extranonce1: decode_hex("ba8d7caa").unwrap(),
         }
+    }
+
+    #[test]
+    fn selects_explicit_pin_cpus_then_falls_back() {
+        // Custom selection: worker i gets the i-th CPU from the explicit list.
+        assert_eq!(select_pinned_cpu(0, Some(&[4, 0, 1]), &[7, 6]), Some(4));
+        assert_eq!(select_pinned_cpu(1, Some(&[4, 0, 1]), &[7, 6]), Some(0));
+        assert_eq!(select_pinned_cpu(3, Some(&[4, 0, 1]), &[7, 6]), Some(4));
+        // No explicit list (or an empty one): Big-first default order.
+        assert_eq!(select_pinned_cpu(1, None, &[7, 6, 5]), Some(6));
+        assert_eq!(select_pinned_cpu(100, Some(&[]), &[7]), Some(7));
+        assert_eq!(select_pinned_cpu(0, Some(&[]), &[]), None);
     }
 
     #[test]

@@ -38,6 +38,12 @@ pub struct Config {
     #[arg(short = 't', long)]
     pub threads: Option<usize>,
 
+    /// Pin mining threads to specific CPU cores (comma-separated CPU ids,
+    /// e.g. "4,5,0,1"). Worker `i` is pinned to `pin_cpus[i % len]`.
+    /// Mainly used by the Android app for custom Big/Little selection.
+    #[arg(long, value_delimiter = ',')]
+    pub pin_cpus: Option<Vec<usize>>,
+
     /// Logging verbosity (trace, debug, info, warn, error).
     #[arg(short = 'v', long, default_value = "info")]
     pub log_level: String,
@@ -142,5 +148,19 @@ mod tests {
             "RW",
         ]);
         assert_eq!(cfg.host_port(), ("pool.example.com".to_string(), 4444));
+    }
+
+    #[test]
+    fn parses_pin_cpu_list() {
+        let cfg = Config::parse_from([
+            "verus-miner",
+            "--wallet",
+            "RW",
+            "--pin-cpus",
+            "4,0,1,2,3",
+        ]);
+        assert_eq!(cfg.pin_cpus, Some(vec![4, 0, 1, 2, 3]));
+        let none = Config::parse_from(["verus-miner", "--wallet", "RW"]);
+        assert_eq!(none.pin_cpus, None);
     }
 }

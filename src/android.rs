@@ -41,7 +41,11 @@ fn init_logging() {
 }
 
 /// `public static native int start(String pool, String wallet, String worker,
-///  String password, int threads, String algo);`
+///  String password, int threads, String algo, String cpuList);`
+///
+/// `cpuList` is an optional comma-separated list of CPU ids to pin workers to
+/// (custom Big/Little thread selection). Empty means automatic Big-first
+/// pinning.
 #[no_mangle]
 pub extern "system" fn Java_com_verusminer_MinerNative_start<'local>(
     mut env: JNIEnv<'local>,
@@ -52,6 +56,7 @@ pub extern "system" fn Java_com_verusminer_MinerNative_start<'local>(
     password: JString<'local>,
     threads: jint,
     algo: JString<'local>,
+    cpu_list: JString<'local>,
 ) -> jint {
     init_logging();
 
@@ -91,6 +96,23 @@ pub extern "system" fn Java_com_verusminer_MinerNative_start<'local>(
             return -1;
         }
     };
+    let pin_cpus: Option<Vec<usize>> = match jstring_to_string(&mut env, &cpu_list) {
+        Ok(v) => {
+            let list: Vec<usize> = v
+                .split(',')
+                .filter_map(|part| part.trim().parse::<usize>().ok())
+                .collect();
+            if list.is_empty() {
+                None
+            } else {
+                Some(list)
+            }
+        }
+        Err(e) => {
+            log::error!("{e}");
+            return -1;
+        }
+    };
 
     if pool.trim().is_empty() || wallet.trim().is_empty() {
         log::error!("pool and wallet must not be empty");
@@ -120,8 +142,9 @@ pub extern "system" fn Java_com_verusminer_MinerNative_start<'local>(
         threads: if threads > 0 {
             Some(threads as usize)
         } else {
-            None
+            pin_cpus.as_ref().map(|list| list.len())
         },
+        pin_cpus,
         log_level: "info".to_string(),
     };
 
