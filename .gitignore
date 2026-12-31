@@ -1,0 +1,17 @@
+# Rust build output
+/target
+
+# Android / Gradle local build output
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/app/src/main/jniLibs/
+
+# IDE / OS noise
+.idea/
+*.iml
+*.apk
+*.aab
+Thumbs.db
+.DS_Store

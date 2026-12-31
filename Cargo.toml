@@ -1,0 +1,44 @@
+[package]
+name = "verus-miner"
+version = "0.1.0"
+edition = "2021"
+authors = ["You"]
+description = "A Verus Coin (VRSC) CPU miner written in Rust using VerusHash 2.2 / 2.3"
+license = "MIT"
+
+[lib]
+name = "verus_miner"
+path = "src/lib.rs"
+# `rlib` for the CLI binary and tests, `cdylib` for the Android JNI wrapper.
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "verus-miner"
+path = "src/main.rs"
+
+[features]
+# Reserved for an optional GPU worker backend (not built by default).
+gpu = []
+
+[dependencies]
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+# JSON serialization for Stratum protocol
+serde_json = "1"
+# Command-line argument parsing
+clap = { version = "4", features = ["derive"] }
+# Logging
+log = "0.4"
+env_logger = "0.11"
+# Random / nonce generation
+rand = "0.8"
+
+# Android JNI wrapper and logcat logger (only built for Android targets).
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+android_logger = "0.14"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

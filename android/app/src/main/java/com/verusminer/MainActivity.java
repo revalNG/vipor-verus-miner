@@ -1,0 +1,1354 @@
+package com.verusminer;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Single-activity UI for the Verus CPU miner.
+ *
+ * Tab 1 (Miner): wallet + worker + VIPoR server preset, optional advanced
+ * settings, and a live local mining dashboard (hashrate, shares, uptime).
+ *
+ * Tab 2 (Status VIPoR): earnings/balance and pool/worker hashrate fetched from
+ * VIPoR's public REST API, refreshed automatically every 60 seconds.
+ *
+ * Native logs: adb logcat -s VerusMiner
+ */
+public class MainActivity extends Activity {
+    private static final String PREFS = "verus_miner";
+
+    private static final int COLOR_BG = 0xFF0B1220;
+    private static final int COLOR_CARD = 0xFF121B2E;
+    private static final int COLOR_CARD_ALT = 0xFF1B2740;
+    private static final int COLOR_STROKE = 0xFF26344F;
+    private static final int COLOR_TEXT = 0xFFF1F5F9;
+    private static final int COLOR_MUTED = 0xFF94A3B8;
+    private static final int COLOR_HINT = 0xFF64748B;
+    private static final int COLOR_GREEN = 0xFF4ADE80;
+    private static final int COLOR_YELLOW = 0xFFFBBF24;
+    private static final int COLOR_RED = 0xFFF87171;
+    private static final int COLOR_BLUE = 0xFF60A5FA;
+    private static final int COLOR_ACCENT = 0xFF3B82F6;
+    private static final int COLOR_PRIMARY = 0xFF16A34A;
+
+    private static final String[] VIPOR_SERVER_LABELS = {
+            "VIPoR Singapura (Asia Tenggara)",
+            "VIPoR Korea (Asia Timur)",
+            "VIPoR Hong Kong (Asia Timur)",
+            "VIPoR Jerman (Eropa Tengah)",
+            "VIPoR Polandia (Eropa Timur)",
+            "VIPoR Prancis (Gravelines)",
+            "VIPoR AS Timur (Atlanta)",
+            "VIPoR AS Barat (San Jose)",
+            "VIPoR AS Chicago (Utara)",
+            "VIPoR Kanada (Montreal)",
+    };
+    private static final String[] VIPOR_SERVER_URLS = {
+            "stratum+tcp://sg.vipor.net:5040",
+            "stratum+tcp://ap.vipor.net:5040",
+            "stratum+tcp://cn.vipor.net:5040",
+            "stratum+tcp://de.vipor.net:5040",
+            "stratum+tcp://pl.vipor.net:5040",
+            "stratum+tcp://fr.vipor.net:5040",
+            "stratum+tcp://usse.vipor.net:5040",
+            "stratum+tcp://usw.vipor.net:5040",
+            "stratum+tcp://us.vipor.net:5040",
+            "stratum+tcp://ca.vipor.net:5040",
+    };
+    private static final String CUSTOM_SERVER_LABEL = "Lainnya (input manual)";
+
+    private SharedPreferences prefs;
+    private Handler uiHandler;
+    private ExecutorService executor;
+    private boolean nativeLoaded;
+    private int currentTab = 0;
+
+    // Tabs and header.
+    private TextView tabMiner;
+    private TextView tabVipor;
+    private View minerScroll;
+    private View viporScroll;
+    private TextView headerStatusText;
+
+    // Miner tab: configuration.
+    private EditText walletField;
+    private EditText workerField;
+    private Spinner serverSpinner;
+    private LinearLayout customPoolRow;
+    private EditText customPoolField;
+    private TextView advancedToggle;
+    private LinearLayout advancedPanel;
+    private EditText passwordField;
+    private EditText threadsField;
+    private EditText algoField;
+    private Button startButton;
+
+    // Miner tab: local live status.
+    private TextView localHashrateText;
+    private TextView localHashrateSubText;
+    private TextView localPhaseText;
+    private TextView localErrorText;
+    private TextView statAccepted;
+    private TextView statRejected;
+    private TextView statFound;
+    private TextView statUptime;
+    private TextView statHashes;
+    private TextView statJob;
+    private TextView statAlgo;
+    private TextView statPool;
+    private TextView statTarget;
+
+    // VIPoR tab.
+    private TextView viporUpdatedText;
+    private TextView viporErrorText;
+    private Button viporRefreshButton;
+    private TextView viporPendingBalance;
+    private TextView viporEstimatedBalance;
+    private TextView viporTodayPaid;
+    private TextView viporTotalPaid;
+    private TextView viporPendingShares;
+    private TextView viporLastPayment;
+    private TextView viporWorkerName;
+    private TextView viporWorkerHashrate;
+    private TextView viporWorkerShares;
+    private TextView viporWorkerSource;
+    private TextView viporTotalWorkers;
+    private TextView viporTotalWorkersHashrate;
+    private LinearLayout viporWorkersList;
+    private TextView viporPoolHashrate;
+    private TextView viporPoolMiners;
+    private TextView viporPoolSps;
+    private TextView viporPoolHeight;
+    private TextView viporNetworkHashrate;
+    private TextView viporPoolFee;
+    private TextView viporPoolMinPayout;
+    private TextView viporPoolLastBlock;
+
+    private volatile boolean viporLoading = false;
+    private long lastViporFetchMs = 0L;
+    private PowerManager.WakeLock wakeLock;
+    private boolean advancedVisible = false;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        uiHandler = new Handler(Looper.getMainLooper());
+        executor = Executors.newSingleThreadExecutor();
+        nativeLoaded = loadNative();
+
+        buildUi();
+        loadSavedSettings();
+        selectTab(0);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        uiHandler.post(localPoller);
+        uiHandler.removeCallbacks(viporAutoRefresh);
+        uiHandler.postDelayed(viporAutoRefresh, 60000L);
+        updateAdvancedVisibility();
+    }
+
+    @Override
+    protected void onPause() {
+        uiHandler.removeCallbacks(localPoller);
+        uiHandler.removeCallbacks(viporAutoRefresh);
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null);
+        executor.shutdownNow();
+        if (wakeLock != null && wakeLock.isHeld()) {
+            wakeLock.release();
+        }
+        super.onDestroy();
+    }
+
+    private boolean loadNative() {
+        try {
+            System.loadLibrary("verus_miner");
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // UI construction
+    // ---------------------------------------------------------------------
+
+    private void buildUi() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(COLOR_BG);
+        root.setFitsSystemWindows(true);
+
+        // Header: title + always-visible live status pill.
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setPadding(dp(16), dp(12), dp(16), dp(6));
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = new TextView(this);
+        title.setText("Vipor Verus Miner");
+        title.setTextColor(COLOR_TEXT);
+        title.setTextSize(24);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        titleRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView version = new TextView(this);
+        version.setText("v" + safeVersion());
+        version.setTextColor(COLOR_MUTED);
+        version.setTextSize(12);
+        version.setGravity(Gravity.END);
+        titleRow.addView(version);
+
+        header.addView(titleRow);
+
+        headerStatusText = new TextView(this);
+        headerStatusText.setText("Siap • 0.0 H/s");
+        headerStatusText.setTextColor(COLOR_MUTED);
+        headerStatusText.setTextSize(13);
+        headerStatusText.setPadding(0, dp(2), 0, 0);
+        header.addView(headerStatusText);
+        root.addView(header);
+
+        // Tabs.
+        LinearLayout tabBar = new LinearLayout(this);
+        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        tabBar.setPadding(dp(12), dp(4), dp(12), dp(8));
+        tabMiner = makeTab("Miner");
+        tabVipor = makeTab("Status VIPoR");
+        tabBar.addView(tabMiner);
+        tabBar.addView(tabVipor);
+        root.addView(tabBar);
+
+        // Content.
+        FrameLayout content = new FrameLayout(this);
+        content.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        minerScroll = buildMinerTab();
+        viporScroll = buildViporTab();
+        content.addView(minerScroll);
+        content.addView(viporScroll);
+        root.addView(content);
+
+        setContentView(root);
+    }
+
+    private TextView makeTab(String label) {
+        TextView tab = new TextView(this);
+        tab.setText(label);
+        tab.setTextSize(14);
+        tab.setGravity(Gravity.CENTER);
+        tab.setPadding(dp(8), dp(10), dp(8), dp(10));
+        tab.setClickable(true);
+        tab.setFocusable(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(dp(4), 0, dp(4), 0);
+        tab.setLayoutParams(lp);
+        return tab;
+    }
+
+    private void selectTab(int index) {
+        currentTab = index;
+        minerScroll.setVisibility(index == 0 ? View.VISIBLE : View.GONE);
+        viporScroll.setVisibility(index == 1 ? View.VISIBLE : View.GONE);
+        styleTab(tabMiner, index == 0);
+        styleTab(tabVipor, index == 1);
+        if (index == 0) {
+            tabMiner.setOnClickListener(v -> { /* already selected */ });
+        } else {
+            tabMiner.setOnClickListener(v -> selectTab(0));
+        }
+        if (index == 1) {
+            tabVipor.setOnClickListener(v -> { /* already selected */ });
+            if (!viporLoading && System.currentTimeMillis() - lastViporFetchMs > 30000L) {
+                fetchViporStatus();
+            }
+        } else {
+            tabVipor.setOnClickListener(v -> selectTab(1));
+        }
+    }
+
+    private void styleTab(TextView tab, boolean selected) {
+        tab.setTextColor(selected ? COLOR_TEXT : COLOR_MUTED);
+        tab.setTypeface(Typeface.DEFAULT, selected ? Typeface.BOLD : Typeface.NORMAL);
+        tab.setBackground(makeRoundRect(
+                selected ? COLOR_CARD_ALT : Color.TRANSPARENT,
+                selected ? COLOR_ACCENT : Color.TRANSPARENT,
+                10));
+    }
+
+    private ScrollView buildMinerTab() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(COLOR_BG);
+        scroll.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(12), dp(4), dp(12), dp(28));
+        scroll.addView(col);
+
+        // ---- Setup card ----
+        LinearLayout setupCard = makeCard(col);
+        addCardHeading(setupCard, "Mulai Mining");
+
+        addFieldLabel(setupCard, "Wallet Verus (alamat R...)");
+        walletField = makeEdit("Contoh: RYourWalletAddress",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        setupCard.addView(walletField, inputParams());
+
+        addFieldLabel(setupCard, "Nama Worker");
+        workerField = makeEdit("Contoh: android-1", InputType.TYPE_CLASS_TEXT);
+        setupCard.addView(workerField, inputParams());
+
+        addFieldLabel(setupCard, "Server Mining (VIPoR, koneksi TCP biasa)");
+        serverSpinner = new Spinner(this);
+        setupCard.addView(serverSpinner, inputParams());
+        customPoolRow = new LinearLayout(this);
+        customPoolRow.setOrientation(LinearLayout.VERTICAL);
+        customPoolField = makeEdit("stratum+tcp://host:port", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        customPoolRow.addView(customPoolField, inputParams());
+        setupCard.addView(customPoolRow);
+        setupServerSpinner();
+
+        advancedToggle = new TextView(this);
+        advancedToggle.setText("Pengaturan lanjutan (opsional) ▾");
+        advancedToggle.setTextColor(COLOR_BLUE);
+        advancedToggle.setTextSize(13);
+        advancedToggle.setPadding(0, dp(8), 0, dp(8));
+        advancedToggle.setOnClickListener(v -> {
+            advancedVisible = !advancedVisible;
+            updateAdvancedVisibility();
+        });
+        setupCard.addView(advancedToggle);
+
+        advancedPanel = new LinearLayout(this);
+        advancedPanel.setOrientation(LinearLayout.VERTICAL);
+
+        addFieldLabel(advancedPanel, "Password pool");
+        passwordField = makeEdit("c=VRSC", InputType.TYPE_CLASS_TEXT);
+        advancedPanel.addView(passwordField, inputParams());
+
+        addFieldLabel(advancedPanel, "Jumlah thread (0 = otomatis semua core)");
+        threadsField = makeEdit("0", InputType.TYPE_CLASS_NUMBER);
+        advancedPanel.addView(threadsField, inputParams());
+
+        addFieldLabel(advancedPanel, "Algoritma (auto / v22 / v23)");
+        algoField = makeEdit("auto", InputType.TYPE_CLASS_TEXT);
+        advancedPanel.addView(algoField, inputParams());
+
+        setupCard.addView(advancedPanel);
+
+        startButton = makeButton("Mulai Mining", COLOR_PRIMARY);
+        startButton.setOnClickListener(v -> startMining());
+        setupCard.addView(startButton);
+
+        TextView setupHint = new TextView(this);
+        setupHint.setText("Cukup isi wallet dan nama worker. Password default c=VRSC dan jumlah thread otomatis. "
+                + "Server VIPoR Singapura biasanya paling cepat untuk Indonesia.");
+        setupHint.setTextColor(COLOR_MUTED);
+        setupHint.setTextSize(11);
+        setupHint.setPadding(0, dp(8), 0, 0);
+        setupCard.addView(setupHint);
+
+        // ---- Live local status card ----
+        LinearLayout liveCard = makeCard(col);
+        addCardHeading(liveCard, "Kecepatan & Status Mining (Lokal)");
+
+        localHashrateText = new TextView(this);
+        localHashrateText.setText("0.0 H/s");
+        localHashrateText.setTextColor(COLOR_GREEN);
+        localHashrateText.setTextSize(36);
+        localHashrateText.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        liveCard.addView(localHashrateText);
+
+        localHashrateSubText = new TextView(this);
+        localHashrateSubText.setText("Rata-rata 0.0 H/s • 0 thread");
+        localHashrateSubText.setTextColor(COLOR_MUTED);
+        localHashrateSubText.setTextSize(12);
+        liveCard.addView(localHashrateSubText);
+
+        localPhaseText = new TextView(this);
+        localPhaseText.setText("Siap");
+        localPhaseText.setTextColor(COLOR_MUTED);
+        localPhaseText.setTextSize(14);
+        localPhaseText.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        localPhaseText.setPadding(0, dp(10), 0, dp(2));
+        liveCard.addView(localPhaseText);
+
+        localErrorText = new TextView(this);
+        localErrorText.setTextColor(COLOR_RED);
+        localErrorText.setTextSize(12);
+        localErrorText.setVisibility(View.GONE);
+        localErrorText.setPadding(0, dp(2), 0, dp(4));
+        liveCard.addView(localErrorText);
+
+        statAccepted = addValueRow(liveCard, "Share diterima (Accepted)", "0");
+        statRejected = addValueRow(liveCard, "Share ditolak (Rejected)", "0");
+        statFound = addValueRow(liveCard, "Share ditemukan (Found)", "0");
+        statUptime = addValueRow(liveCard, "Uptime", "00:00:00");
+        statHashes = addValueRow(liveCard, "Total hash dihitung", "0");
+        statJob = addValueRow(liveCard, "Job aktif", "-");
+        statAlgo = addValueRow(liveCard, "Algoritma", "-");
+        statTarget = addValueRow(liveCard, "Target pool", "-");
+        statPool = addValueRow(liveCard, "Server / Worker", "-");
+
+        TextView logHint = new TextView(this);
+        logHint.setText("Log native: adb logcat -s VerusMiner");
+        logHint.setTextColor(COLOR_HINT);
+        logHint.setTextSize(10);
+        logHint.setPadding(0, dp(4), 0, 0);
+        liveCard.addView(logHint);
+
+        return scroll;
+    }
+
+    private ScrollView buildViporTab() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(COLOR_BG);
+        scroll.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(12), dp(4), dp(12), dp(28));
+        scroll.addView(col);
+
+        // Intro / refresh card.
+        LinearLayout introCard = makeCard(col);
+        addCardHeading(introCard, "Status Mining di VIPoR");
+
+        TextView intro = new TextView(this);
+        intro.setText("Data diambil dari API publik VIPoR berdasarkan alamat wallet Anda, "
+                + "jadi Anda tidak perlu membuka situs VIPoR untuk mengecek pendapatan. "
+                + "Hashrate pool biasanya diperbarui setiap sekitar 10 menit.");
+        intro.setTextColor(COLOR_MUTED);
+        intro.setTextSize(12);
+        introCard.addView(intro);
+
+        viporUpdatedText = new TextView(this);
+        viporUpdatedText.setText("Belum dimuat");
+        viporUpdatedText.setTextColor(COLOR_MUTED);
+        viporUpdatedText.setTextSize(12);
+        viporUpdatedText.setPadding(0, dp(8), 0, dp(4));
+        introCard.addView(viporUpdatedText);
+
+        viporRefreshButton = makeButton("Muat Ulang Sekarang", COLOR_ACCENT);
+        viporRefreshButton.setOnClickListener(v -> fetchViporStatus());
+        introCard.addView(viporRefreshButton);
+
+        viporErrorText = new TextView(this);
+        viporErrorText.setTextColor(COLOR_RED);
+        viporErrorText.setTextSize(12);
+        viporErrorText.setVisibility(View.GONE);
+        viporErrorText.setPadding(0, dp(6), 0, 0);
+        introCard.addView(viporErrorText);
+
+        // Account card.
+        LinearLayout accountCard = makeCard(col);
+        addCardHeading(accountCard, "Pendapatan & Saldo (VRSC)");
+        viporPendingBalance = addValueRow(accountCard, "Pending balance", "-");
+        viporEstimatedBalance = addValueRow(accountCard, "Estimasi balance", "-");
+        viporTodayPaid = addValueRow(accountCard, "Dibayar hari ini", "-");
+        viporTotalPaid = addValueRow(accountCard, "Total dibayar", "-");
+        viporPendingShares = addValueRow(accountCard, "Pending shares", "-");
+        viporLastPayment = addValueRow(accountCard, "Pembayaran terakhir", "-");
+
+        // Worker card.
+        LinearLayout workerCard = makeCard(col);
+        addCardHeading(workerCard, "Worker Anda di VIPoR");
+        viporWorkerName = addValueRow(workerCard, "Nama worker", "-");
+        viporWorkerHashrate = addValueRow(workerCard, "Hashrate worker (pool)", "-");
+        viporWorkerShares = addValueRow(workerCard, "Shares/detik", "-");
+        viporWorkerSource = addValueRow(workerCard, "Region server", "-");
+        viporTotalWorkers = addValueRow(workerCard, "Jumlah worker di wallet", "-");
+        viporTotalWorkersHashrate = addValueRow(workerCard, "Total hashrate semua worker", "-");
+
+        TextView listLabel = new TextView(this);
+        listLabel.setText("Daftar worker");
+        listLabel.setTextColor(COLOR_MUTED);
+        listLabel.setTextSize(12);
+        listLabel.setPadding(0, dp(10), 0, dp(4));
+        workerCard.addView(listLabel);
+
+        viporWorkersList = new LinearLayout(this);
+        viporWorkersList.setOrientation(LinearLayout.VERTICAL);
+        workerCard.addView(viporWorkersList);
+
+        // Pool card.
+        LinearLayout poolCard = makeCard(col);
+        addCardHeading(poolCard, "Statistik Pool VIPoR");
+        viporPoolHashrate = addValueRow(poolCard, "Hashrate pool", "-");
+        viporPoolMiners = addValueRow(poolCard, "Miner terhubung", "-");
+        viporPoolSps = addValueRow(poolCard, "Shares/detik pool", "-");
+        viporPoolHeight = addValueRow(poolCard, "Tinggi blok jaringan", "-");
+        viporNetworkHashrate = addValueRow(poolCard, "Hashrate jaringan", "-");
+        viporPoolFee = addValueRow(poolCard, "Fee pool", "-");
+        viporPoolMinPayout = addValueRow(poolCard, "Minimal pembayaran", "-");
+        viporPoolLastBlock = addValueRow(poolCard, "Blok terakhir pool", "-");
+
+        return scroll;
+    }
+
+    private void setupServerSpinner() {
+        List<String> labels = new ArrayList<>();
+        Collections.addAll(labels, VIPOR_SERVER_LABELS);
+        labels.add(CUSTOM_SERVER_LABEL);
+
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(
+                this, android.R.layout.simple_spinner_item, labels) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                TextView v = (TextView) super.getView(position, convertView, parent);
+                v.setTextColor(COLOR_TEXT);
+                v.setTextSize(14);
+                v.setPadding(0, dp(8), 0, dp(8));
+                return v;
+            }
+
+            @Override
+            public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                TextView v = (TextView) super.getDropDownView(position, convertView, parent);
+                v.setTextColor(COLOR_TEXT);
+                v.setTextSize(14);
+                v.setBackgroundColor(COLOR_CARD_ALT);
+                v.setPadding(dp(12), dp(12), dp(12), dp(12));
+                return v;
+            }
+        };
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        serverSpinner.setAdapter(adapter);
+        serverSpinner.setPopupBackgroundDrawable(new ColorDrawable(COLOR_CARD_ALT));
+        serverSpinner.setBackgroundTintList(ColorStateList.valueOf(COLOR_ACCENT));
+        serverSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                boolean custom = position == VIPOR_SERVER_URLS.length;
+                customPoolRow.setVisibility(custom ? View.VISIBLE : View.GONE);
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+                // Keep current visibility.
+            }
+        });
+    }
+
+    private void loadSavedSettings() {
+        walletField.setText(prefs.getString("wallet", ""));
+        workerField.setText(prefs.getString("worker", "android"));
+        passwordField.setText(prefs.getString("password", "c=VRSC"));
+        threadsField.setText(prefs.getString("threads", "0"));
+        algoField.setText(prefs.getString("algo", "auto"));
+
+        String savedPool = prefs.getString("pool", VIPOR_SERVER_URLS[0]);
+        int idx = -1;
+        for (int i = 0; i < VIPOR_SERVER_URLS.length; i++) {
+            if (VIPOR_SERVER_URLS[i].equals(savedPool)) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx >= 0) {
+            serverSpinner.setSelection(idx);
+            customPoolField.setText("");
+        } else {
+            serverSpinner.setSelection(VIPOR_SERVER_URLS.length);
+            customPoolField.setText(savedPool);
+        }
+        updateAdvancedVisibility();
+    }
+
+    private void updateAdvancedVisibility() {
+        if (advancedPanel == null || advancedToggle == null) {
+            return;
+        }
+        advancedPanel.setVisibility(advancedVisible ? View.VISIBLE : View.GONE);
+        advancedToggle.setText(advancedVisible
+                ? "Pengaturan lanjutan (opsional) ▴"
+                : "Pengaturan lanjutan (opsional) ▾");
+    }
+
+    // ---------------------------------------------------------------------
+    // Local mining status
+    // ---------------------------------------------------------------------
+
+    private final Runnable localPoller = new Runnable() {
+        @Override
+        public void run() {
+            pollLocalStatus();
+            uiHandler.postDelayed(this, 1000L);
+        }
+    };
+
+    private void pollLocalStatus() {
+        if (!nativeLoaded) {
+            headerStatusText.setText("Native library belum termuat");
+            headerStatusText.setTextColor(COLOR_RED);
+            localPhaseText.setText("Native library verus_miner belum termuat");
+            localPhaseText.setTextColor(COLOR_RED);
+            return;
+        }
+        try {
+            boolean running = MinerNative.isRunning();
+            String raw = MinerNative.getStatus();
+            JSONObject o = new JSONObject(raw == null ? "{}" : raw);
+
+            double hps = o.optDouble("hashrate", 0.0);
+            double avg = o.optDouble("hashrateAvg", 0.0);
+            String phase = o.optString("phase", "idle");
+            String worker = o.optString("worker", "");
+            String algo = o.optString("algo", "");
+            String pool = o.optString("pool", "");
+            String lastError = o.optString("lastError", "");
+            String lastRejection = o.optString("lastRejection", "");
+            int threads = o.optInt("threads", 0);
+
+            localHashrateText.setText(formatHashrate(hps));
+            localHashrateSubText.setText("Rata-rata " + formatHashrate(avg) + " • " + threads + " thread");
+            String phaseText = phaseLabel(phase);
+            if (!worker.isEmpty()) {
+                phaseText += " • " + worker;
+            }
+            localPhaseText.setText(phaseText);
+            localPhaseText.setTextColor(phaseColor(phase));
+
+            if (!lastError.isEmpty()) {
+                localErrorText.setText("Error: " + lastError);
+                localErrorText.setVisibility(View.VISIBLE);
+            } else if (!lastRejection.isEmpty()) {
+                localErrorText.setText("Share terakhir ditolak: " + lastRejection);
+                localErrorText.setVisibility(View.VISIBLE);
+            } else {
+                localErrorText.setVisibility(View.GONE);
+            }
+
+            statAccepted.setText(String.valueOf(o.optLong("accepted", 0)));
+            statRejected.setText(String.valueOf(o.optLong("rejected", 0)));
+            statFound.setText(String.valueOf(o.optLong("found", 0)));
+            statUptime.setText(formatUptime(o.optDouble("uptimeSecs", 0.0)));
+            statHashes.setText(String.valueOf(o.optLong("hashes", 0)));
+
+            String jobId = o.optString("jobId", "");
+            if (jobId.isEmpty()) {
+                statJob.setText("-");
+            } else if (o.isNull("solutionVersion")) {
+                statJob.setText(jobId);
+            } else {
+                statJob.setText(jobId + " (solution v" + o.optInt("solutionVersion", 0) + ")");
+            }
+            statAlgo.setText(algo.isEmpty() ? "-" : algo);
+
+            String target = o.optString("target", "");
+            statTarget.setText(target.isEmpty() ? "-" : shortHex(target));
+
+            if (pool.isEmpty() && worker.isEmpty()) {
+                statPool.setText("-");
+            } else {
+                statPool.setText((pool.isEmpty() ? "-" : pool) + "\n" + (worker.isEmpty() ? "-" : worker));
+            }
+
+            headerStatusText.setText(phaseLabel(phase) + " • " + formatHashrate(hps));
+            headerStatusText.setTextColor(phaseColor(phase));
+
+            if (running) {
+                startButton.setEnabled(false);
+                startButton.setText("Mining Berjalan");
+            } else {
+                startButton.setEnabled(true);
+                startButton.setText("Mulai Mining");
+            }
+        } catch (Throwable t) {
+            headerStatusText.setText("Gagal membaca status native");
+            headerStatusText.setTextColor(COLOR_RED);
+        }
+    }
+
+    private void startMining() {
+        if (!nativeLoaded) {
+            Toast.makeText(this, "Native library verus_miner tidak termuat", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String wallet = walletField.getText().toString().trim();
+        String worker = workerField.getText().toString().trim();
+        String pool = selectedPool();
+        String password = passwordField.getText().toString().trim();
+        String algo = algoField.getText().toString().trim();
+        if (password.isEmpty()) {
+            password = "c=VRSC";
+        }
+        if (algo.isEmpty()) {
+            algo = "auto";
+        }
+
+        if (wallet.isEmpty()) {
+            Toast.makeText(this, "Alamat wallet Verus wajib diisi", Toast.LENGTH_SHORT).show();
+            walletField.requestFocus();
+            return;
+        }
+        if (containsWhitespace(wallet)) {
+            Toast.makeText(this, "Alamat wallet tidak boleh mengandung spasi", Toast.LENGTH_SHORT).show();
+            walletField.requestFocus();
+            return;
+        }
+        if (worker.isEmpty()) {
+            Toast.makeText(this, "Nama worker wajib diisi", Toast.LENGTH_SHORT).show();
+            workerField.requestFocus();
+            return;
+        }
+        if (containsWhitespace(worker)) {
+            Toast.makeText(this, "Nama worker tidak boleh mengandung spasi", Toast.LENGTH_SHORT).show();
+            workerField.requestFocus();
+            return;
+        }
+        if (pool.isEmpty()) {
+            Toast.makeText(this, "Server mining tidak boleh kosong", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        int threads = 0;
+        try {
+            threads = Integer.parseInt(threadsField.getText().toString().trim());
+        } catch (NumberFormatException ignored) {
+            // 0 = auto.
+        }
+        if (threads < 0) {
+            threads = 0;
+        }
+        if (threads > 256) {
+            threads = 256;
+        }
+
+        prefs.edit()
+                .putString("wallet", wallet)
+                .putString("worker", worker)
+                .putString("pool", pool)
+                .putString("password", password)
+                .putString("threads", String.valueOf(threads))
+                .putString("algo", algo)
+                .apply();
+
+        try {
+            int rc = MinerNative.start(pool, wallet, worker, password, threads, algo);
+            switch (rc) {
+                case 0:
+                    Toast.makeText(this, "Mining dimulai...", Toast.LENGTH_SHORT).show();
+                    acquireWakeLock();
+                    uiHandler.postDelayed(this::pollLocalStatus, 250L);
+                    break;
+                case -2:
+                    Toast.makeText(this, "Mining sudah berjalan", Toast.LENGTH_SHORT).show();
+                    acquireWakeLock();
+                    break;
+                case -1:
+                    Toast.makeText(this, "Argumen tidak valid (cek wallet / server)", Toast.LENGTH_LONG).show();
+                    break;
+                default:
+                    Toast.makeText(this, "Gagal memulai mining (kode " + rc + ")", Toast.LENGTH_LONG).show();
+                    break;
+            }
+        } catch (Throwable t) {
+            Toast.makeText(this, "Error native: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private String selectedPool() {
+        int pos = serverSpinner.getSelectedItemPosition();
+        if (pos >= 0 && pos < VIPOR_SERVER_URLS.length) {
+            return VIPOR_SERVER_URLS[pos];
+        }
+        return customPoolField.getText().toString().trim();
+    }
+
+    private void acquireWakeLock() {
+        if (wakeLock != null && wakeLock.isHeld()) {
+            return;
+        }
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (pm == null) {
+            return;
+        }
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VerusMiner:mining");
+        wakeLock.setReferenceCounted(false);
+        wakeLock.acquire(24L * 60L * 60L * 1000L);
+    }
+
+    // ---------------------------------------------------------------------
+    // VIPoR status tab
+    // ---------------------------------------------------------------------
+
+    private final Runnable viporAutoRefresh = new Runnable() {
+        @Override
+        public void run() {
+            if (currentTab == 1 && !viporLoading) {
+                fetchViporStatus();
+            }
+            uiHandler.postDelayed(this, 60000L);
+        }
+    };
+
+    private void fetchViporStatus() {
+        if (viporLoading) {
+            return;
+        }
+        final String wallet = ViporApi.normalizeWallet(walletField.getText().toString());
+        final String worker = workerField.getText().toString().trim();
+        if (wallet.isEmpty()) {
+            showViporError("Isi alamat wallet di tab Miner terlebih dahulu.");
+            viporUpdatedText.setText("Belum dimuat");
+            return;
+        }
+
+        viporLoading = true;
+        viporRefreshButton.setEnabled(false);
+        viporErrorText.setVisibility(View.GONE);
+        viporUpdatedText.setText("Memuat data dari VIPoR...");
+
+        executor.execute(() -> {
+            JSONObject account = null;
+            JSONObject pool = null;
+            String accountError = null;
+            String poolError = null;
+            try {
+                account = ViporApi.fetchAccount(wallet);
+            } catch (Exception e) {
+                accountError = friendlyError(e);
+            }
+            try {
+                pool = ViporApi.fetchPool();
+            } catch (Exception e) {
+                poolError = friendlyError(e);
+            }
+
+            final JSONObject fAccount = account;
+            final JSONObject fPool = pool;
+            final String fAccountError = accountError;
+            final String fPoolError = poolError;
+
+            runOnUiThread(() -> {
+                viporLoading = false;
+                if (isFinishing()) {
+                    return;
+                }
+                viporRefreshButton.setEnabled(true);
+
+                boolean accountOk = false;
+                boolean noData = false;
+                if (fAccount != null) {
+                    accountOk = true;
+                    noData = looksUnregistered(fAccount);
+                    renderViporAccount(fAccount, worker);
+                    if (noData) {
+                        showViporError("Belum ada data mining untuk wallet ini di VIPoR. "
+                                + "Pastikan alamat benar dan sudah pernah mengirim share (bisa perlu beberapa menit).");
+                    } else {
+                        viporErrorText.setVisibility(View.GONE);
+                    }
+                } else {
+                    showViporError("Gagal memuat data VIPoR: "
+                            + (fAccountError != null ? fAccountError : "tidak diketahui"));
+                    viporUpdatedText.setText("Gagal memuat data akun");
+                    clearViporAccount();
+                }
+
+                if (fPool != null) {
+                    renderViporPool(fPool);
+                } else {
+                    clearViporPool(fPoolError);
+                }
+
+                if (accountOk) {
+                    lastViporFetchMs = System.currentTimeMillis();
+                    String time = new java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+                            .format(new java.util.Date());
+                    if (noData) {
+                        viporUpdatedText.setText("Wallet belum memiliki data • diperbarui " + time);
+                    } else {
+                        viporUpdatedText.setText("Diperbarui " + time + " • otomatis tiap 60 detik");
+                    }
+                }
+            });
+        });
+    }
+
+    private boolean looksUnregistered(JSONObject account) {
+        return account.optJSONObject("miner") == null
+                && account.optJSONObject("performance") == null
+                && account.optDouble("totalPaid", 0.0) == 0.0
+                && account.optDouble("pendingBalance", 0.0) == 0.0;
+    }
+
+    private void renderViporAccount(JSONObject account, String workerName) {
+        viporPendingBalance.setText(formatVrsc(account.optDouble("pendingBalance", 0.0)) + " VRSC");
+        viporEstimatedBalance.setText(formatVrsc(account.optDouble("estimatedBalance", 0.0)) + " VRSC");
+        viporTodayPaid.setText(formatVrsc(account.optDouble("todayPaid", 0.0)) + " VRSC");
+        viporTotalPaid.setText(formatVrsc(account.optDouble("totalPaid", 0.0)) + " VRSC");
+        viporPendingShares.setText(String.valueOf(account.optLong("pendingShares", 0)));
+        viporLastPayment.setText(formatTimestamp(account.optString("lastPayment", "")));
+
+        List<WorkerInfo> list = new ArrayList<>();
+        WorkerInfo selected = null;
+        double totalHps = 0.0;
+
+        JSONObject performance = account.optJSONObject("performance");
+        JSONObject workers = performance != null ? performance.optJSONObject("workers") : null;
+        if (workers != null) {
+            Iterator<String> keys = workers.keys();
+            while (keys.hasNext()) {
+                String name = keys.next();
+                JSONObject w = workers.optJSONObject(name);
+                if (w == null) {
+                    continue;
+                }
+                WorkerInfo info = new WorkerInfo(
+                        name,
+                        w.optDouble("hashrate", 0.0),
+                        w.optDouble("sharesPerSecond", 0.0),
+                        w.optString("source", ""));
+                list.add(info);
+                totalHps += info.hashrate;
+                if (name.equalsIgnoreCase(workerName)) {
+                    selected = info;
+                }
+            }
+        }
+
+        Collections.sort(list, new Comparator<WorkerInfo>() {
+            @Override
+            public int compare(WorkerInfo a, WorkerInfo b) {
+                return Double.compare(b.hashrate, a.hashrate);
+            }
+        });
+
+        viporWorkerName.setText(workerName.isEmpty() ? "-" : workerName);
+        if (selected != null) {
+            viporWorkerHashrate.setText(formatHashrate(selected.hashrate));
+            viporWorkerShares.setText(String.format(Locale.US, "%.3f sh/s", selected.sps));
+            viporWorkerSource.setText(selected.source.isEmpty() ? "-" : selected.source);
+            viporWorkerHashrate.setTextColor(COLOR_GREEN);
+        } else {
+            viporWorkerHashrate.setText("Belum ada data");
+            viporWorkerHashrate.setTextColor(COLOR_YELLOW);
+            viporWorkerShares.setText("-");
+            viporWorkerSource.setText("-");
+        }
+        viporTotalWorkers.setText(list.size() + " worker");
+        viporTotalWorkersHashrate.setText(formatHashrate(totalHps));
+
+        renderWorkerList(list, workerName);
+    }
+
+    private void clearViporAccount() {
+        viporPendingBalance.setText("-");
+        viporEstimatedBalance.setText("-");
+        viporTodayPaid.setText("-");
+        viporTotalPaid.setText("-");
+        viporPendingShares.setText("-");
+        viporLastPayment.setText("-");
+        viporWorkerName.setText("-");
+        viporWorkerHashrate.setText("-");
+        viporWorkerHashrate.setTextColor(COLOR_MUTED);
+        viporWorkerShares.setText("-");
+        viporWorkerSource.setText("-");
+        viporTotalWorkers.setText("-");
+        viporTotalWorkersHashrate.setText("-");
+        viporWorkersList.removeAllViews();
+    }
+
+    private void renderWorkerList(List<WorkerInfo> list, String selectedName) {
+        viporWorkersList.removeAllViews();
+        if (list.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("Belum ada worker yang terdaftar di wallet ini.");
+            empty.setTextColor(COLOR_MUTED);
+            empty.setTextSize(12);
+            empty.setPadding(0, dp(4), 0, dp(4));
+            viporWorkersList.addView(empty);
+            return;
+        }
+
+        int max = Math.min(list.size(), 40);
+        for (int i = 0; i < max; i++) {
+            WorkerInfo w = list.get(i);
+            boolean isMe = w.name.equalsIgnoreCase(selectedName);
+            TextView row = new TextView(this);
+            row.setTypeface(Typeface.MONOSPACE);
+            row.setTextSize(11);
+            row.setTextColor(isMe ? COLOR_GREEN : COLOR_TEXT);
+            row.setPadding(dp(8), dp(6), dp(8), dp(6));
+            row.setBackground(makeRoundRect(
+                    isMe ? COLOR_CARD_ALT : Color.TRANSPARENT,
+                    isMe ? COLOR_GREEN : Color.TRANSPARENT,
+                    6));
+            String region = w.source.isEmpty() ? "-" : w.source;
+            row.setText(String.format(Locale.US, "%s%s\n%s  •  %.3f sh/s  •  %s",
+                    isMe ? "▶ " : "  ",
+                    w.name,
+                    formatHashrate(w.hashrate),
+                    w.sps,
+                    region));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, dp(2), 0, dp(2));
+            viporWorkersList.addView(row, lp);
+        }
+        if (list.size() > max) {
+            TextView more = new TextView(this);
+            more.setText("+" + (list.size() - max) + " worker lain");
+            more.setTextColor(COLOR_MUTED);
+            more.setTextSize(11);
+            more.setPadding(0, dp(4), 0, 0);
+            viporWorkersList.addView(more);
+        }
+    }
+
+    private void renderViporPool(JSONObject root) {
+        JSONObject pool = root.optJSONObject("pool");
+        if (pool == null) {
+            clearViporPool("format respons pool tidak dikenal");
+            return;
+        }
+        JSONObject poolStats = pool.optJSONObject("poolStats");
+        JSONObject networkStats = pool.optJSONObject("networkStats");
+        JSONObject payment = pool.optJSONObject("paymentProcessing");
+
+        if (poolStats != null) {
+            viporPoolHashrate.setText(formatHashrate(poolStats.optDouble("poolHashrate", 0.0)));
+            viporPoolMiners.setText(String.valueOf(poolStats.optLong("connectedMiners", 0)));
+            viporPoolSps.setText(String.format(Locale.US, "%.0f sh/s",
+                    poolStats.optDouble("sharesPerSecond", 0.0)));
+        }
+        if (networkStats != null) {
+            viporPoolHeight.setText(String.valueOf(networkStats.optLong("blockHeight", 0)));
+            viporNetworkHashrate.setText(formatHashrate(networkStats.optDouble("networkHashrate", 0.0)));
+        }
+        viporPoolFee.setText(String.format(Locale.US, "%.2f%%", pool.optDouble("poolFeePercent", 0.0)));
+        if (payment != null) {
+            viporPoolMinPayout.setText(formatVrsc(payment.optDouble("minimumPayment", 0.0))
+                    + " VRSC (" + payment.optString("payoutScheme", "-") + ")");
+        }
+        viporPoolLastBlock.setText(formatTimestamp(pool.optString("lastPoolBlockTime", "")));
+    }
+
+    private void clearViporPool(String error) {
+        viporPoolHashrate.setText("-");
+        viporPoolMiners.setText("-");
+        viporPoolSps.setText("-");
+        viporPoolHeight.setText("-");
+        viporNetworkHashrate.setText("-");
+        viporPoolFee.setText("-");
+        viporPoolMinPayout.setText("-");
+        viporPoolLastBlock.setText("-");
+        if (error != null && !error.isEmpty()) {
+            viporPoolLastBlock.setText("- (" + error + ")");
+        }
+    }
+
+    private void showViporError(String message) {
+        viporErrorText.setText(message);
+        viporErrorText.setVisibility(View.VISIBLE);
+    }
+
+    private static String friendlyError(Exception e) {
+        String msg = e.getMessage();
+        if (msg == null || msg.isEmpty()) {
+            return e.getClass().getSimpleName();
+        }
+        if (msg.contains("Unable to resolve host") || msg.contains("UnknownHostException")) {
+            return "tidak ada koneksi internet";
+        }
+        if (msg.contains("timed out") || msg.contains("timeout")) {
+            return "koneksi ke VIPoR timeout";
+        }
+        return msg;
+    }
+
+    private static final class WorkerInfo {
+        final String name;
+        final double hashrate;
+        final double sps;
+        final String source;
+
+        WorkerInfo(String name, double hashrate, double sps, String source) {
+            this.name = name;
+            this.hashrate = hashrate;
+            this.sps = sps;
+            this.source = source;
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Formatting helpers
+    // ---------------------------------------------------------------------
+
+    private String safeVersion() {
+        if (!nativeLoaded) {
+            return "(native belum termuat)";
+        }
+        try {
+            String v = MinerNative.version();
+            return v == null ? "?" : v;
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
+    private static String formatHashrate(double hps) {
+        if (Double.isNaN(hps) || Double.isInfinite(hps) || hps < 0) {
+            hps = 0.0;
+        }
+        if (hps >= 1e9) {
+            return String.format(Locale.US, "%.2f GH/s", hps / 1e9);
+        }
+        if (hps >= 1e6) {
+            return String.format(Locale.US, "%.2f MH/s", hps / 1e6);
+        }
+        if (hps >= 1e3) {
+            return String.format(Locale.US, "%.2f kH/s", hps / 1e3);
+        }
+        return String.format(Locale.US, "%.1f H/s", hps);
+    }
+
+    private static String formatVrsc(double v) {
+        if (Double.isNaN(v) || Double.isInfinite(v) || v < 0) {
+            v = 0.0;
+        }
+        return String.format(Locale.US, "%.8f", v);
+    }
+
+    private static String formatTimestamp(String iso) {
+        if (iso == null) {
+            return "-";
+        }
+        String s = iso.trim();
+        if (s.isEmpty() || s.equals("null") || s.startsWith("0001-01-01")) {
+            return "-";
+        }
+        if (s.length() >= 19) {
+            return s.substring(0, 19).replace('T', ' ') + " UTC";
+        }
+        return s;
+    }
+
+    private static String formatUptime(double seconds) {
+        if (Double.isNaN(seconds) || seconds < 0) {
+            seconds = 0;
+        }
+        long total = (long) seconds;
+        long h = total / 3600;
+        long m = (total % 3600) / 60;
+        long s = total % 60;
+        return String.format(Locale.US, "%02d:%02d:%02d", h, m, s);
+    }
+
+    private static String phaseLabel(String phase) {
+        switch (phase) {
+            case "starting":
+                return "Menyiapkan";
+            case "connecting":
+                return "Menghubungkan";
+            case "connected":
+                return "Terhubung";
+            case "authorized":
+                return "Terautentikasi";
+            case "mining":
+                return "Mining";
+            case "disconnected":
+                return "Terputus, mencoba ulang";
+            case "stopped":
+                return "Berhenti";
+            case "idle":
+            default:
+                return "Siap";
+        }
+    }
+
+    private static int phaseColor(String phase) {
+        switch (phase) {
+            case "mining":
+                return COLOR_GREEN;
+            case "connecting":
+            case "connected":
+            case "authorized":
+                return COLOR_YELLOW;
+            case "disconnected":
+            case "stopped":
+                return COLOR_RED;
+            default:
+                return COLOR_MUTED;
+        }
+    }
+
+    private static String shortHex(String hex) {
+        if (hex.length() <= 26) {
+            return hex;
+        }
+        return hex.substring(0, 12) + "…" + hex.substring(hex.length() - 10);
+    }
+
+    private static boolean containsWhitespace(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isWhitespace(s.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------------------
+    // View helpers
+    // ---------------------------------------------------------------------
+
+    private LinearLayout makeCard(LinearLayout parent) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+        card.setBackground(makeRoundRect(COLOR_CARD, COLOR_STROKE, 14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 0, 0, dp(12));
+        parent.addView(card, lp);
+        return card;
+    }
+
+    private void addCardHeading(LinearLayout card, String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(COLOR_TEXT);
+        tv.setTextSize(16);
+        tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        tv.setPadding(0, 0, 0, dp(8));
+        card.addView(tv);
+    }
+
+    private void addFieldLabel(LinearLayout parent, String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(COLOR_MUTED);
+        tv.setTextSize(12);
+        tv.setPadding(0, dp(8), 0, dp(2));
+        parent.addView(tv);
+    }
+
+    private EditText makeEdit(String hint, int inputType) {
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        field.setHintTextColor(COLOR_HINT);
+        field.setTextColor(COLOR_TEXT);
+        field.setTextSize(15);
+        field.setSingleLine(true);
+        field.setInputType(inputType);
+        field.setBackgroundTintList(ColorStateList.valueOf(COLOR_ACCENT));
+        field.setPadding(dp(4), dp(8), dp(4), dp(8));
+        return field;
+    }
+
+    private LinearLayout.LayoutParams inputParams() {
+        return new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    private Button makeButton(String text, int background) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setAllCaps(false);
+        button.setTextColor(Color.WHITE);
+        button.setTextSize(15);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setBackgroundTintList(ColorStateList.valueOf(background));
+        button.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(10), 0, 0);
+        button.setLayoutParams(lp);
+        return button;
+    }
+
+    private TextView addValueRow(LinearLayout parent, String label, String initial) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(4), 0, dp(4));
+
+        TextView labelView = new TextView(this);
+        labelView.setText(label);
+        labelView.setTextColor(COLOR_MUTED);
+        labelView.setTextSize(12);
+        row.addView(labelView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView valueView = new TextView(this);
+        valueView.setText(initial);
+        valueView.setTextColor(COLOR_TEXT);
+        valueView.setTextSize(13);
+        valueView.setGravity(Gravity.END);
+        valueView.setPadding(dp(8), 0, 0, 0);
+        row.addView(valueView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f));
+
+        parent.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return valueView;
+    }
+
+    private GradientDrawable makeRoundRect(int fill, int stroke, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.RECTANGLE);
+        d.setColor(fill);
+        d.setCornerRadius(dp(radiusDp));
+        if (stroke != Color.TRANSPARENT) {
+            d.setStroke(Math.max(1, dp(1)), stroke);
+        }
+        return d;
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+}

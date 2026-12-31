@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Verus Miner Android UI Preview</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: #1a1f2b;
+    font-family: Roboto, "Segoe UI", Arial, sans-serif;
+    color: #F1F5F9;
+    padding: 26px 28px 30px;
+  }
+  .wrap { display: flex; gap: 34px; justify-content: center; align-items: flex-start; }
+  .col { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .caption { font-size: 14px; font-weight: 600; color: #cbd5e1; letter-spacing: .2px; }
+  .phone {
+    width: 390px;
+    background: #0B1220;
+    border-radius: 26px;
+    border: 8px solid #05080f;
+    box-shadow: 0 18px 50px rgba(0,0,0,.55), 0 0 0 1px #2b364d;
+    overflow: hidden;
+  }
+  .screen { padding-bottom: 26px; }
+
+  /* Header */
+  .header { padding: 12px 16px 6px; }
+  .title-row { display: flex; align-items: center; justify-content: space-between; }
+  .title { font-size: 24px; font-weight: 700; }
+  .version { font-size: 12px; color: #94A3B8; }
+  .header-status { font-size: 13px; color: #4ADE80; margin-top: 2px; }
+
+  /* Tabs */
+  .tabs { display: flex; gap: 8px; padding: 4px 16px 8px; }
+  .tab {
+    flex: 1; text-align: center; font-size: 14px; padding: 10px 8px;
+    border-radius: 10px; color: #94A3B8; border: 1px solid transparent;
+  }
+  .tab.selected { color: #F1F5F9; font-weight: 700; background: #1B2740; border-color: #3B82F6; }
+
+  /* Content */
+  .content { padding: 4px 12px 0; }
+  .card {
+    background: #121B2E; border: 1px solid #26344F; border-radius: 14px;
+    padding: 14px; margin-bottom: 12px;
+  }
+  .card h2 { font-size: 16px; font-weight: 700; margin: 0 0 8px; }
+
+  .flabel { font-size: 12px; color: #94A3B8; padding: 8px 0 2px; }
+  .input {
+    font-size: 15px; padding: 8px 4px; border-bottom: 2px solid #3B82F6;
+    color: #F1F5F9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .input .hint { color: #64748B; }
+  .spinner { display: flex; align-items: center; justify-content: space-between; }
+  .arrow { color: #3B82F6; font-size: 12px; }
+  .adv { font-size: 13px; color: #60A5FA; padding: 10px 0 8px; }
+  .btn {
+    margin-top: 10px; text-align: center; font-size: 15px; font-weight: 700;
+    color: #fff; padding: 12px 14px; border-radius: 8px;
+  }
+  .btn.green { background: #16A34A; }
+  .btn.blue { background: #3B82F6; }
+  .small-hint { font-size: 11px; color: #94A3B8; line-height: 1.45; padding-top: 8px; }
+  .tiny-hint { font-size: 10px; color: #64748B; padding-top: 4px; }
+
+  .hashrate { font-size: 36px; font-weight: 700; color: #4ADE80; line-height: 1.15; }
+  .hashrate-sub { font-size: 12px; color: #94A3B8; margin-top: 2px; }
+  .phase { font-size: 14px; font-weight: 700; color: #4ADE80; padding: 10px 0 2px; }
+  .error { font-size: 12px; color: #F87171; padding: 2px 0 4px; }
+
+  .row { display: flex; align-items: center; padding: 4px 0; gap: 8px; }
+  .row .k { flex: 1; font-size: 12px; color: #94A3B8; }
+  .row .v { flex: 1.35; font-size: 13px; color: #F1F5F9; text-align: right; line-height: 1.35; }
+  .row .v.green { color: #4ADE80; font-weight: 700; }
+  .row .v.yellow { color: #FBBF24; }
+
+  .intro { font-size: 12px; color: #94A3B8; line-height: 1.45; }
+  .updated { font-size: 12px; color: #94A3B8; padding: 8px 0 4px; }
+  .worker-title { font-size: 12px; color: #94A3B8; padding: 10px 0 4px; }
+  .worker {
+    font-family: ui-monospace, Consolas, "Courier New", monospace;
+    font-size: 11px; line-height: 1.45; padding: 6px 8px; margin: 2px 0;
+    color: #F1F5F9; border-radius: 6px; white-space: pre-line;
+  }
+  .worker.me { color: #4ADE80; background: #1B2740; border: 1px solid #4ADE80; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ================= TAB MINER ================= -->
+  <div class="col">
+    <div class="caption">Tab 1 — Miner (konfigurasi + status lokal)</div>
+    <div class="phone"><div class="screen">
+      <div class="header">
+        <div class="title-row"><div class="title">Vipor Verus Miner</div><div class="version">v0.1.0</div></div>
+        <div class="header-status">Mining • 4.31 MH/s</div>
+      </div>
+      <div class="tabs">
+        <div class="tab selected">Miner</div>
+        <div class="tab">Status VIPoR</div>
+      </div>
+      <div class="content">
+        <div class="card">
+          <h2>Mulai Mining</h2>
+
+          <div class="flabel">Wallet Verus (alamat R...)</div>
+          <div class="input">RYourWalletAddress</div>
+
+          <div class="flabel">Nama Worker</div>
+          <div class="input">PC</div>
+
+          <div class="flabel">Server Mining (VIPoR, koneksi TCP biasa)</div>
+          <div class="input spinner"><span>VIPoR Singapura (Asia Tenggara)</span><span class="arrow">▼</span></div>
+
+          <div class="adv">Pengaturan lanjutan (opsional) ▾</div>
+
+          <div class="btn green">Mulai Mining</div>
+
+          <div class="small-hint">Cukup isi wallet dan nama worker. Password default c=VRSC dan jumlah thread otomatis. Server VIPoR Singapura biasanya paling cepat untuk Indonesia.</div>
+        </div>
+
+        <div class="card">
+          <h2>Kecepatan &amp; Status Mining (Lokal)</h2>
+          <div class="hashrate">4.31 MH/s</div>
+          <div class="hashrate-sub">Rata-rata 4.27 MH/s • 4 thread</div>
+          <div class="phase">Mining • RYourWalletAddress.PC</div>
+
+          <div class="row"><div class="k">Share diterima (Accepted)</div><div class="v">3</div></div>
+          <div class="row"><div class="k">Share ditolak (Rejected)</div><div class="v">0</div></div>
+          <div class="row"><div class="k">Share ditemukan (Found)</div><div class="v">3</div></div>
+          <div class="row"><div class="k">Uptime</div><div class="v">00:02:15</div></div>
+          <div class="row"><div class="k">Total hash dihitung</div><div class="v">586549248</div></div>
+          <div class="row"><div class="k">Job aktif</div><div class="v">00026a2b (solution v9)</div></div>
+          <div class="row"><div class="k">Algoritma</div><div class="v">VerusHash auto</div></div>
+          <div class="row"><div class="k">Target pool</div><div class="v">000000787878…78787877d3</div></div>
+          <div class="row"><div class="k">Server / Worker</div><div class="v">stratum+tcp://sg.vipor.net:5040<br>RYourWalletAddress.PC</div></div>
+          <div class="tiny-hint">Log native: adb logcat -s VerusMiner</div>
+        </div>
+      </div>
+    </div></div>
+  </div>
+
+  <!-- ================= TAB VIPOR ================= -->
+  <div class="col">
+    <div class="caption">Tab 2 — Status VIPoR (saldo, worker, statistik pool)</div>
+    <div class="phone"><div class="screen">
+      <div class="header">
+        <div class="title-row"><div class="title">Vipor Verus Miner</div><div class="version">v0.1.0</div></div>
+        <div class="header-status">Mining • 4.31 MH/s</div>
+      </div>
+      <div class="tabs">
+        <div class="tab">Miner</div>
+        <div class="tab selected">Status VIPoR</div>
+      </div>
+      <div class="content">
+        <div class="card">
+          <h2>Status Mining di VIPoR</h2>
+          <div class="intro">Data diambil dari API publik VIPoR berdasarkan alamat wallet Anda, jadi Anda tidak perlu membuka situs VIPoR untuk mengecek pendapatan. Hashrate pool biasanya diperbarui setiap sekitar 10 menit.</div>
+          <div class="updated">Diperbarui 09:42:10 • otomatis tiap 60 detik</div>
+          <div class="btn blue">Muat Ulang Sekarang</div>
+        </div>
+
+        <div class="card">
+          <h2>Pendapatan &amp; Saldo (VRSC)</h2>
+          <div class="row"><div class="k">Pending balance</div><div class="v">0.03115437 VRSC</div></div>
+          <div class="row"><div class="k">Estimasi balance</div><div class="v">0.05626378 VRSC</div></div>
+          <div class="row"><div class="k">Dibayar hari ini</div><div class="v">0.10140876 VRSC</div></div>
+          <div class="row"><div class="k">Total dibayar</div><div class="v">72.92076832 VRSC</div></div>
+          <div class="row"><div class="k">Pending shares</div><div class="v">0</div></div>
+          <div class="row"><div class="k">Pembayaran terakhir</div><div class="v">2026-12-31 01:10:10 UTC</div></div>
+        </div>
+
+        <div class="card">
+          <h2>Worker Anda di VIPoR</h2>
+          <div class="row"><div class="k">Nama worker</div><div class="v">PC</div></div>
+          <div class="row"><div class="k">Hashrate worker (pool)</div><div class="v green">4.31 MH/s</div></div>
+          <div class="row"><div class="k">Shares/detik</div><div class="v">0.871 sh/s</div></div>
+          <div class="row"><div class="k">Region server</div><div class="v">SG</div></div>
+          <div class="row"><div class="k">Jumlah worker di wallet</div><div class="v">3 worker</div></div>
+          <div class="row"><div class="k">Total hashrate semua worker</div><div class="v">9.87 MH/s</div></div>
+          <div class="worker-title">Daftar worker</div>
+          <div class="worker me">▶ PC
+4.31 MH/s  •  0.871 sh/s  •  SG</div>
+          <div class="worker">  laptop
+3.20 MH/s  •  0.644 sh/s  •  SG</div>
+          <div class="worker">  kantor
+2.36 MH/s  •  0.476 sh/s  •  DE</div>
+        </div>
+
+        <div class="card">
+          <h2>Statistik Pool VIPoR</h2>
+          <div class="row"><div class="k">Hashrate pool</div><div class="v">1.23 GH/s</div></div>
+          <div class="row"><div class="k">Miner terhubung</div><div class="v">412</div></div>
+          <div class="row"><div class="k">Shares/detik pool</div><div class="v">215 sh/s</div></div>
+          <div class="row"><div class="k">Tinggi blok jaringan</div><div class="v">4387357</div></div>
+          <div class="row"><div class="k">Hashrate jaringan</div><div class="v">8.12 PH/s</div></div>
+          <div class="row"><div class="k">Fee pool</div><div class="v">1.00%</div></div>
+          <div class="row"><div class="k">Minimal pembayaran</div><div class="v">0.10000000 VRSC (PPLNS)</div></div>
+          <div class="row"><div class="k">Blok terakhir pool</div><div class="v">2026-12-31 02:23:32 UTC</div></div>
+        </div>
+      </div>
+    </div></div>
+  </div>
+
+</div>
+</body>
+</html>

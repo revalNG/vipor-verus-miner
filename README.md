@@ -1,0 +1,254 @@
+# verus-miner
+
+A Verus Coin (VRSC) CPU miner in Rust with real **VerusHash 2.2 / 2.3**, PBaaS
+pre-header handling, and a Verus (Zcash/Equihash-style) Stratum client. Runs on
+Windows, Linux, macOS, and Android 5.0 (API 21) and newer.
+
+Live-tested against **VIPoR** (`sg.vipor.net:5040`) with accepted shares on
+mainnet solution v9 (VerusHash 2.3).
+
+## Features
+
+- Real VerusHash 2.2 (`SOLUTION_VERUSHHASH_V2_2 = 4`) and 2.3
+  (`SOLUTION_VERUSHHASH_V2_3 = 9`), ported from the `vrsminer` reference:
+  Haraka512/256, keyed CLHash, SIMD/HW AES paths, and the `"VerusDefaultHash"`
+  BLAKE2b-256 PBaaS pre-header check/clear.
+- Auto-detects 2.2 vs 2.3 per job from the solution descriptor version
+  (`-a auto`, default). `-a v22` / `-a v23` force a variant for testing.
+- Correct 1487-byte Verus block template:
+  `140-byte header || fd 40 05 || 1344-byte solution`.
+- VIPoR 10-field `mining.notify` support: uses the pool's 140-byte header
+  template (including its nonce) and rolls the 15-byte nonce tail at
+  `solution[1329..1344]`, keeping the PBaaS `hashPreHeader` valid. The pool
+  nonce (`extranonce1`) is embedded at the start of the solution tail.
+- Zcash-style submit:
+  `[worker, job_id, ntime, extranonce2, "fd4005" + solution_hex]`.
+- 9-field notify pools are also supported: the header nonce is built from
+  `extranonce1` and the PBaaS `hashPreHeader` is recomputed to match.
+- Correct target handling: `mining.set_target` display-order hex is reversed to
+  internal order and compared byte 31 down to 0 against the internal digest.
+- Multi-threaded CPU workers with `PreparedJob` midstate + CLHash key reuse,
+  top-64-bit fast prefilter, two-lane hashing, and a full independent hash
+  verification before every submit.
+- Android JNI library (`libverus_miner.so`) and a single-screen Android app with
+  wallet + worker setup, VIPoR server presets, a live local mining dashboard,
+  and a built-in VIPoR account/earnings status tab (public REST API).
+
+## Verified hash vectors
+
+`cargo test` checks, among other things:
+
+- Real mainnet block **2000000** (solution v6, VerusHash 2.2) — header + `fd4005`
+  + 1344-byte solution reproduces the canonical digest.
+- Real mainnet block **4382500** (solution v9, VerusHash 2.3, 3 PBaaS headers) —
+  canonical digest including PBaaS canonical clearing.
+- `PreparedJob::hash_tail15` matches full-buffer hashing on both real blocks.
+- Captured VIPoR job layout, target parsing, nBits target, PBaaS hashPreHeader
+  consistency, submit framing, and algorithm selection.
+
+```
+cargo test
+```
+
+## Build and run (desktop)
+
+```
+cargo build --release
+```
+
+Example (VIPoR, current mainnet):
+
+```
+.\target\release\verus-miner.exe -p stratum+tcp://sg.vipor.net:5040 -u RYourWalletAddress -w PC -P c=VRSC -t 4
+```
+
+With `-a auto` (default), v9 jobs use VerusHash 2.3 and older jobs 2.2.
+
+### Options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-p, --pool` | `stratum+tcp://ap.luckpool.net` | Pool URL, `host:port`, or bare host (port 3333) |
+| `-u, --wallet` | required | Verus wallet address used as the stratum username |
+| `-w, --worker` | `rust` | Worker name; login is sent as `wallet.worker` |
+| `-P, --password` | `x` | Pool password (VIPoR: `c=VRSC`) |
+| `-d, --difficulty` | `0.05` | Accepted for compatibility; target is set by the pool via `mining.set_target` |
+| `-a, --algo` | `auto` | `auto`, `v22`/`2.2`, or `v23`/`2.3` |
+| `-t, --threads` | all logical CPUs | Number of mining threads |
+| `-v, --log-level` | `info` | `trace`, `debug`, `info`, `warn`, `error` |
+
+Notes:
+
+- `stratum+ssl://` / TLS is not implemented in the Stratum client; use a
+  plain TCP port (VIPoR `5040`).
+- Pools that use `mining.set_difficulty` instead of `mining.set_target` are not
+  tuned automatically; the miner falls back to the job's block `nBits` target
+  until a `set_target` arrives.
+- If `-a v22` is forced on a v9 job the miner logs a warning; the pool will
+  reject those shares because mainnet v9 requires VerusHash 2.3.
+
+## How the Verus protocol works here
+
+`mining.notify` (VIPoR, 10 fields):
+
+```
+[job_id, version, prevhash, merkleroot, hashReserved,
+ ntime, nbits, clean, solution_prefix, header_140]
+```
+
+- `header_140` already contains the 32-byte nonce and is bound into the PBaaS
+  `hashPreHeader` (`solution[92..124] == blake2b_256("VerusDefaultHash",
+  prev || merkle || reserved || nonce || nbits || solution[8..72])`).
+  Changing the header nonce without recomputing `hashPreHeader` invalidates the
+  PBaaS check, so the miner leaves the header intact.
+- The miner rolls the last 15 bytes of the solution (`solution[1329..1344]`):
+  `extranonce1` first (VIPoR requires its pool nonce in the tail), a per-thread
+  tag, then a 64-bit counter.
+- For solution versions > 6 with `numPBaaSHeaders > 0`, the same 196-byte
+  pre-header is hashed and compared to `solution[92..124]`; on match the
+  non-canonical fields (`header[4..100]`, `header[104..108]`,
+  `header[108..140]`, `solution[8..72]`) are cleared before VerusHash.
+
+`mining.submit`:
+
+```
+[worker_login, job_id, ntime_hex, extranonce2_hex, "fd4005" + solution_hex]
+```
+
+`extranonce2` is zero-filled to `32 - extranonce1.len()` bytes (28 bytes for
+VIPoR's 4-byte extranonce1).
+
+## Android (API 21+)
+
+Rust code compiles for `aarch64-linux-android` (hardware AES path when
+available), `armv7-linux-androideabi` (portable fallback), and
+`x86_64-linux-android` (HW path when AES is available). `minSdk` is 21
+(Android 5.0), `targetSdk`/`compileSdk` 35.
+
+### Prerequisites
+
+1. Android SDK (platform 35 + build-tools) and NDK **r27d**.
+2. Rust targets:
+
+   ```
+   rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+   cargo install cargo-ndk
+   ```
+
+3. NDK location: set `ANDROID_NDK_HOME`, or extract the NDK under
+   `%LOCALAPPDATA%\Android\Sdk\ndk\<version>`.
+
+### Build
+
+```
+.\build-android.ps1            # builds libverus_miner.so for all 3 ABIs
+.\build-android.ps1 -Apk       # also builds the debug APK via Gradle
+.\build-android.ps1 -Abi arm64-v8a -Platform 21 -Clean
+```
+
+The script cross-compiles `libverus_miner.so` with
+`cargo ndk -t ... -P 21 -o android/app/src/main/jniLibs build --release --lib`
+into:
+
+```
+android/app/src/main/jniLibs/arm64-v8a/libverus_miner.so
+android/app/src/main/jniLibs/armeabi-v7a/libverus_miner.so
+android/app/src/main/jniLibs/x86_64/libverus_miner.so
+```
+
+Then, if `-Apk` is given (or open the `android/` folder in Android Studio):
+
+```
+adb install -r android\app\build\outputs\apk\debug\app-debug.apk
+```
+
+### Using the Android app
+
+The Android app is named **Vipor Verus Miner** (package `com.verusminer`). It is
+a dark, two-tab single screen. Settings are saved automatically.
+A static mockup of both tabs is in `docs/ui-preview.png` (source:
+`docs/ui-preview.html`).
+
+**Tab "Miner"**
+
+1. Enter your Verus **wallet address** (`R...`) and a **worker name**
+   (e.g. `android-1`). Those two fields are all you need.
+2. Pick a **VIPoR server** from the list (Singapore, Korea, Hong Kong, Germany,
+   Poland, France, US East, US West, US Chicago, Canada, or "Lainnya" for a
+   custom `stratum+tcp://host:port`). Singapore is the default and the closest
+   to Indonesia.
+3. Optionally expand **Pengaturan lanjutan** to change the pool password
+   (default `c=VRSC`), thread count (`0` = all CPU cores), or algorithm
+   (`auto` / `v22` / `v23`).
+4. Tap **Mulai Mining**. The app acquires a partial wake lock and starts the
+   Rust miner in a background thread.
+
+The live local dashboard below the form refreshes every second and shows:
+current hashrate (smoothed, in H/s / kH/s / MH/s), lifetime average, phase
+(`Menghubungkan` → `Terhubung` → `Terautentikasi` → `Mining`, or
+`Terputus, mencoba ulang` with automatic reconnect), last error / rejection
+reason, accepted / rejected / found shares, total hashes, uptime, current job
+and solution version, target, algorithm, and the active server / worker.
+
+**Tab "Status VIPoR"**
+
+Fetches your account directly from VIPoR's public REST API
+(`https://restapi.vipor.net/api/pools/verus/miners/<wallet>` and
+`.../api/pools/verus`) on a background thread — no browser needed. It shows:
+
+- Balances and payouts: pending balance, estimated balance, paid today, total
+  paid, pending shares, last payment timestamp.
+- Your configured worker (highlighted in the worker list): pool-reported
+  hashrate, shares/second, and source region, plus all other workers on the
+  wallet and their combined hashrate.
+- Pool/network stats: pool hashrate, connected miners, shares/second, network
+  block height, network hashrate, pool fee, minimum payout and last pool block.
+
+Data refreshes automatically every 60 seconds while the tab is visible, or
+immediately with **Muat Ulang Sekarang**. Note that VIPoR's pool-side worker
+hashrate is updated on a delay (roughly every 10 minutes), while the local
+dashboard is instantaneous.
+
+Native logs go to logcat:
+
+```
+adb logcat -s VerusMiner
+```
+
+JNI entry points (`com.verusminer.MinerNative`):
+
+- `int start(pool, wallet, worker, password, threads, algo)` — returns `0` on
+  success, `-1` bad arguments, `-2` already running, `-3` runtime/thread spawn
+  failure.
+- `boolean isRunning()`
+- `String getStatus()` — JSON snapshot polled every second by the UI:
+  `running`, `phase`, `connected`, `authorized`, `mining`, `hashrate` (H/s,
+  smoothed), `hashrateAvg` (H/s, lifetime), `hashes`, `accepted`, `rejected`,
+  `found`, `uptimeSecs`, `jobId`, `solutionVersion`, `target`, `algo`, `pool`,
+  `worker`, `threads`, `lastError`, `lastRejection`.
+- `String version()`
+
+Limitations: mining runs inside the app process (there is no foreground
+service, so Android may stop it when the app is backgrounded/force-stopped);
+there is no Stop button yet — use force-stop or restart the app to change
+settings; 32-bit x86 is not built. On `armeabi-v7a` the portable CLHash
+fallback is used, so hashrate is much lower than arm64 with hardware AES.
+
+## Project layout
+
+| Path | Purpose |
+| --- | --- |
+| `src/main.rs` | CLI entry point |
+| `src/config.rs` | CLI flags and defaults |
+| `src/stratum.rs` | Verus Stratum client, target parsing, job template builder |
+| `src/miner.rs` | Worker threads, nonce-tail search, submit framing |
+| `src/verushash.rs` | VerusHash state loop, PBaaS handling, `PreparedJob` |
+| `src/haraka.rs`, `src/clhash.rs`, `src/simd.rs`, `src/blake2b.rs` | Hash primitives |
+| `src/hasher.rs` | Stable hashing facade (`VerusAlgo`, `hash_block`) |
+| `src/android.rs` | Android JNI bridge (`start`, `isRunning`, `getStatus`, `version`) |
+| `src/lib.rs` | Library crate root (rlib + cdylib) |
+| `tests/vectors/` | Real mainnet block vectors used by unit tests |
+| `build-android.ps1` | Android cross-compile + APK helper |
+| `android/` | Android Studio / Gradle app project (plain framework UI, no AndroidX) |
+| `android/.../MainActivity.java` | Tabs, setup form, local miner dashboard, VIPoR dashboard |
+| `android/.../ViporApi.java` | VIPoR REST API client (`HttpURLConnection` + `org.json`) |
